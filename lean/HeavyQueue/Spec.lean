@@ -55,11 +55,12 @@ def runIn (machine : Usize) (ts : List Ticket) (r : Usize) : Nat := runInFrom ma
 /-- AGED_SECONDS in ticks of 2^-22 seconds. -/
 def AGED : Nat := 3600 * 2 ^ 22
 
-/-- A priority ticket, or one whose owner ages it and that has waited AGED. -/
+/-- A priority ticket, or one whose owner ages it and that has waited AGED. Written as an
+addition, since `Nat` subtraction stops at zero. -/
 def urgent (now : Option U64) (t : Ticket) : Bool :=
   t.priority || (t.ages && match now with
     | none => false
-    | some n => decide (t.enqueued.val ≤ n.val ∧ AGED ≤ n.val - t.enqueued.val))
+    | some n => decide (t.enqueued.val + AGED ≤ n.val))
 
 /-- The running tickets of `t`'s repository. -/
 def repoLoad (machine : Usize) (ts : List Ticket) (t : Ticket) : Nat :=
