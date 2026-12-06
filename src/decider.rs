@@ -21,6 +21,10 @@ pub const RESIDENT_LOCK: &str = ".decider.resident";
 /// Whether the decider's last start was a priority ticket ("1") or not ("0"); read and written
 /// under the start lock, so a restarted decider keeps the turns of `priority_allowed`.
 pub const LAST_PRIORITY: &str = ".decider.last-priority";
+/// One line per start, skip and take-back, in the queue directory, for whoever watches the queue.
+pub const EVENTS_LOG: &str = "decider-events.log";
+/// Past this size the log is moved to `decider-events.log.1` and a new one begins.
+const EVENTS_MAX_BYTES: u64 = 10 * 1024 * 1024;
 pub const DEFAULT_SLOTS: usize = 3;
 pub const PASS_INTERVAL: Duration = Duration::from_millis(250);
 const PROCESS_INTERVAL: Duration = Duration::from_secs(5);
@@ -100,6 +104,53 @@ fn chosen(tickets: &[TicketFile], decided: &[bool]) -> Option<usize> {
     (0..tickets.len()).find(|&i| decided[i] && !tickets[i].exclusive && tickets[i].repo.is_some())
 }
 
+/// The running count of the rule: started tickets, and older copies' tickets inside their own
+/// limit by position.
+fn rule_running(tickets: &[TicketFile], machine: usize) -> usize {
+    let limit = |t: &TicketFile| t.requested.map_or(machine, |r| (r.max(0) as usize).min(machine));
+    tickets.iter().enumerate().filter(|(p, t)| t.started || (t.repo.is_none() && *p < limit(t))).count()
+}
+
+/// `y-m-d` of a count of days since 1970-01-01 (proleptic Gregorian).
+fn civil_date(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// Local time with its offset, as `2026-12-07T05:14:42+09:00`.
+pub fn timestamp(seconds: f64, offset: i64) -> String {
+    let local = seconds.floor() as i64 + offset;
+    let (year, month, day) = civil_date(local.div_euclid(86_400));
+    let clock = local.rem_euclid(86_400);
+    let sign = if offset < 0 { '-' } else { '+' };
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{sign}{:02}:{:02}",
+        clock / 3600, clock / 60 % 60, clock % 60, offset.abs() / 3600, offset.abs() / 60 % 60
+    )
+}
+
+/// Why a ticket was started, in the words of the rule.
+fn start_reason(t: &TicketFile, now: f64) -> &'static str {
+    if t.exclusive {
+        "exclusive ticket at the head of the queue"
+    } else if t.repo.is_none() {
+        "older copy's ticket inside its limit by position"
+    } else if t.priority.as_deref().is_some_and(|p| !p.is_empty()) {
+        "priority"
+    } else if t.ages && now - t.enqueued >= 3600.0 {
+        "waited over an hour"
+    } else {
+        "fair order"
+    }
+}
+
 #[derive(Default)]
 pub struct Decider {
     parents: HashMap<i64, Option<f64>>,
@@ -107,6 +158,7 @@ pub struct Decider {
     chosen_since: Option<(String, Instant)>,
     skipped: HashSet<String>,
     taken_back: HashMap<String, Instant>,
+    offset: Option<i64>,
 }
 
 pub struct Pass {
@@ -125,7 +177,7 @@ impl Decider {
         tickets::mark_positional(&queue.dir);
         let mut tickets = processes::with_running_owners(tickets::live_tickets(&queue.dir), &self.parents);
         let machine = queue.machine_slots();
-        self.take_back_unconfirmed(&queue.dir, &mut tickets)?;
+        self.take_back_unconfirmed(queue, machine, &mut tickets)?;
         let waiting: HashSet<&String> = tickets.iter().filter(|t| !t.started).map(|t| &t.name).collect();
         self.skipped.retain(|name| waiting.contains(name));
         self.taken_back.retain(|name, at| waiting.contains(name) && at.elapsed() < TAKEN_BACK);
@@ -134,6 +186,8 @@ impl Decider {
             let passed_over: HashSet<String> = self.skipped.iter().chain(self.taken_back.keys()).cloned().collect();
             let decided = decisions(&tickets, machine, now_seconds(), &passed_over, last_priority(queue));
             if let Some(i) = (0..tickets.len()).find(|&i| decided[i] && tickets[i].decider && !tickets[i].started) {
+                let running = rule_running(&tickets, machine);
+                self.log(queue, "start", &tickets[i], start_reason(&tickets[i], now_seconds()), running, machine);
                 tickets::grant(&queue.dir, &tickets[i].name)?;
                 set_last_priority(queue, tickets[i].priority.as_deref().is_some_and(|p| !p.is_empty()))?;
                 tickets[i].started = true;
@@ -147,6 +201,11 @@ impl Decider {
                         _ => Instant::now(),
                     };
                     if since.elapsed() >= STALL {
+                        if let Some(t) = tickets.iter().find(|t| t.name == name) {
+                            let running = rule_running(&tickets, machine);
+                            let reason = "chosen 10 s without starting; its owner judges itself";
+                            self.log(queue, "skip", t, reason, running, machine);
+                        }
                         self.skipped.insert(name);
                         self.chosen_since = None;
                         continue;
@@ -165,19 +224,41 @@ impl Decider {
     /// Under the start lock: a client ticket started START_UNCONFIRMED ago whose run has not
     /// written its running marker loses its start. The client starts its command under the same
     /// lock and only while its marker exists, so no command runs uncounted.
-    fn take_back_unconfirmed(&mut self, dir: &Path, tickets: &mut [TicketFile]) -> std::io::Result<()> {
+    fn take_back_unconfirmed(&mut self, queue: &Queue, machine: usize, tickets: &mut [TicketFile]) -> std::io::Result<()> {
         let now = now_seconds();
-        for t in tickets.iter_mut().filter(|t| t.decider && t.confirms && t.started) {
-            let path = dir.join(&t.name);
-            let unconfirmed = !tickets::running_marker(&path).exists();
+        for i in 0..tickets.len() {
+            let t = &tickets[i];
+            if !(t.decider && t.confirms && t.started) {
+                continue;
+            }
+            let unconfirmed = !tickets::running_marker(&queue.dir.join(&t.name)).exists();
             if unconfirmed && t.began.is_some_and(|began| now - began >= START_UNCONFIRMED.as_secs_f64()) {
-                tickets::revoke(dir, &t.name)?;
-                t.started = false;
-                t.began = None;
-                self.taken_back.insert(t.name.clone(), Instant::now());
+                let running = rule_running(tickets, machine);
+                let reason = "no running marker 30 s after the start; the start goes to the next ticket";
+                self.log(queue, "take-back", &tickets[i], reason, running, machine);
+                tickets::revoke(&queue.dir, &tickets[i].name)?;
+                tickets[i].started = false;
+                tickets[i].began = None;
+                self.taken_back.insert(tickets[i].name.clone(), Instant::now());
             }
         }
         Ok(())
+    }
+
+    /// Append one line to the events log; a failure to write it never stops the decision.
+    fn log(&mut self, queue: &Queue, kind: &str, t: &TicketFile, reason: &str, running: usize, machine: usize) {
+        let offset = *self.offset.get_or_insert_with(utc_offset_seconds);
+        let path = queue.dir.join(EVENTS_LOG);
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > EVENTS_MAX_BYTES) {
+            let _moved = std::fs::rename(&path, queue.dir.join(format!("{EVENTS_LOG}.1")));
+        }
+        let line = format!(
+            "{} {kind} {} {} reason=\"{reason}\" running={running} limit={machine}\n",
+            timestamp(now_seconds(), offset), t.name, t.worktree
+        );
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+            let _written = file.write_all(line.as_bytes());
+        }
     }
 }
 
@@ -339,4 +420,16 @@ pub fn status(queue: &Queue) -> String {
 
 pub fn marker_exists(queue: &Queue, name: &str) -> bool {
     tickets::started_marker(&Path::new(&queue.dir).join(name)).exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::timestamp;
+
+    #[test]
+    fn timestamps_read_as_local_time_with_the_offset() {
+        assert_eq!(timestamp(1_796_587_937.6, 9 * 3600), "2026-12-07T05:12:17+09:00");
+        assert_eq!(timestamp(0.0, 0), "1970-01-01T00:00:00+00:00");
+        assert_eq!(timestamp(951_782_400.0, -5 * 3600), "2000-02-28T19:00:00-05:00");
+    }
 }

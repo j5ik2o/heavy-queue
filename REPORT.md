@@ -463,3 +463,15 @@ Quint や Veil でのやりとりのモデルは書いていない（任意の�
 意味を変えた11の版は、どれも証明・突き合わせ・性質の検査で落ちた。元帥の言う2つの壊し方は M2（最後の枠を使わない）と M2b（空いた枠を優先に回す）。M1a は答えが変わらない書き換えだが、今回は `may_start_spec` が通らなかった。`may_start_spec` の「自分の上限が埋まっている」枝の証明がコードの形に沿っているため。意味が変わったかどうかは、突き合わせ（0）と性質の検査（破れなし）で見分ける。
 
 試験：`tests/test_decider.py` 21本が通る。上限4で優先でない札が2本走る列に、優先2本・優先でない2本が待つと、優先2本が始まって「優先2本・優先でない2本」になる。上限2で優先だけが待つと2枠とも優先が使い、後から優先でない札が来ると、優先の1本が終わった次の判定でその札が始まる。
+
+## 判定役のログ（見張り用）
+
+判定役は、札を始めたとき・飛ばしたとき・始まりを取り消したときに、列のディレクトリの `decider-events.log` に1行ずつ書く。切り替えの後の既定の列では `~/.cache/fraktor-rs/check-pr-queue/decider-events.log`（`HEAVY_QUEUE_DIR` を変えた列では、そのディレクトリの中）。10 MB を超えると `decider-events.log.1` に移して新しく始める。1行の形は次のとおり（時刻はマシンの地方時、JST なら +09:00）。
+
+```
+2026-12-07T05:12:17+09:00 start 00000000000000000767-73965.ticket /Users/…/madtom-2 reason="priority" running=3 limit=5
+2026-12-07T05:20:01+09:00 skip 00000000000000000741-31197.ticket /…/wt-r2 reason="chosen 10 s without starting; its owner judges itself" running=4 limit=5
+2026-12-07T05:21:00+09:00 take-back 00000000000000000772-1234.ticket /…/x reason="no running marker 30 s after the start; the start goes to the next ticket" running=5 limit=5
+```
+
+`running` はその判定のときの規則の数える走っている数（始めた札・自分の上限の内の位置にある旧版の札）、`limit` は機械全体の上限。始めた理由は `priority`・`waited over an hour`・`fair order`・`exclusive ticket at the head of the queue`・`older copy's ticket inside its limit by position` のどれか。
