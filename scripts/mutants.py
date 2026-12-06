@@ -84,12 +84,19 @@ def main() -> int:
         lines = log.strip().splitlines()
         summary = next((l for l in lines if l.startswith("cases ")), lines[-1] if lines else "")
         example = "\n".join(lines[lines.index(summary) + 1:][:2]) if summary in lines else ""
-        rows.append((name, what, f"{'Lean changed' if changed else 'Lean unchanged'}; {proof}", summary, example))
-        print(name, rows[-1][2], "|", summary, flush=True)
-    report = ["| mutant | change | Lean | parity with Python |", "|---|---|---|---|"]
+        code, log = run("cargo build -q --release --bin check-properties 2>&1 && "
+                        "target/release/check-properties 100000", copy)
+        (copy / "properties.log").write_text(log)
+        broken = [l.split(":")[0].removeprefix("broken ") for l in log.splitlines() if l.startswith("broken ")]
+        examples = [l for l in log.splitlines() if l.startswith("broken ")][:1]
+        props = "none broken" if code == 0 else ", ".join(broken)
+        rows.append((name, what, f"{'Lean changed' if changed else 'Lean unchanged'}; {proof}", f"{summary}; properties: {props}",
+                     example + ("\n  " + examples[0] if examples else "")))
+        print(name, rows[-1][2], "|", rows[-1][3], flush=True)
+    report = ["| mutant | change | Lean | Python parity; properties on random queues |", "|---|---|---|---|"]
     report += [f"| {n} | {w} | {p} | {s} |" for n, w, p, s, _ in rows]
     report += ["", "Counterexamples (the first mismatch per mutant):", ""]
-    report += [f"- {n}: `{e}`" for n, _, _, _, e in rows if e]
+    report += [f"- {n}:\n\n```\n{e}\n```" for n, _, _, _, e in rows if e]
     (WORK / "RESULTS.md").write_text("\n".join(report) + "\n")
     return 0
 

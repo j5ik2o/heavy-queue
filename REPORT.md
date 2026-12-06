@@ -8,7 +8,7 @@ heavy-queue が「どの札を始めてよいか」を決める規則（`may_sta
 
 - `src/decide.rs` の `may_start` は、Python の `may_start` と同じ答えを返す。正本は `~/.local/lib/heavy-queue/check_pr_queue_rules.py`（sha256 `3a9185868cf1…cd49b`。#1504 の担当 ctx_7e76e06c8def のローカルのブランチ 295d5174f と同じで、PR #1577 の head c0e92dbf より新しい）。乱数の列 103,000 本、561,980 か所で突き合わせ、食い違いは 0。
 - Aeneas が訳した `may_start` について、下の 13 の定理を Lean で証明した。使った公理は `propext`・`Classical.choice`・`Quot.sound` だけで、`sorry` も `native_decide` も無い（`lean/Axioms.lean`）。
-- 規則をわざと壊した版は、証明が通らず、Python とも食い違う（「壊した規則」の表）。壊していない版は、同じ手順で証明が通り、食い違いも 0。
+- 規則をわざと壊した9つの版は、どれも証明が通らない。そのうち8つは Python と食い違い、破れた性質の反例も出た。残りの1つ（M1a）は答えが変わらない書き換えで、`may_start` の自分の上限の検査が答えに効いていないことが分かった（「壊した規則」）。壊していない版は、同じ手順で証明が通り、食い違いも 0。
 
 ## 置き場と作り
 
@@ -26,7 +26,8 @@ heavy-queue が「どの札を始めてよいか」を決める規則（`may_sta
 | `lean/HeavyQueue/Refine.lean` | ループごとの補題と、`may_start` が `starts` と一致する主補題 |
 | `lean/HeavyQueue/Properties.lean` | 性質の定理 |
 | `scripts/extract.sh` | Charon と Aeneas で `decide.rs` を Lean に訳す |
-| `scripts/mutants.py` | 壊した規則を1つずつ、訳す・証明を確かめる・Python と突き合わせる |
+| `src/bin/check-properties.rs` | 定理の文を Rust で書き、乱数の列で `may_start` に当てる |
+| `scripts/mutants.py` | 壊した規則を1つずつ、訳す・証明を確かめる・Python と突き合わせる・性質を当てる |
 | `scripts/slot-worker.sh`・`job.sh` | heavy-queue の枠を1つ取り、その中で cargo・charon・aeneas・lake を順に流す |
 
 道具は `~/lean-pilot-20261206` を使い回した（Charon・Aeneas・Lean 4.36.0・Mathlib のビルド済みの成果物）。`lakefile.lean` の `packagesDir` を pilot の `.lake/packages` に向け、Mathlib はビルドし直していない。
@@ -79,9 +80,26 @@ Python の規則を変えずに写した。違いは次のとおりで、どれ�
 
 ## 壊した規則
 
-`scripts/mutants.py` は `src/decide.rs` を1か所ずつ書き換えた写しを作り、どの写しにも同じ手順を通す。手順は、訳す、`lake build` で証明を確かめる、Python と突き合わせる、の3つ。M0 は壊していない版で、同じ手順で証明が通ることを確かめる対照。
+`scripts/mutants.py` は `src/decide.rs` を1か所ずつ書き換えた写しを作り、どの写しにも同じ手順を通す。手順は、訳す、`lake build` で証明を確かめる、Python と突き合わせる、の3つ。M0 は壊していない版で、同じ手順で証明が通ることを確かめる対照。結果は `target/mutants/RESULTS.md`（1回の通しの出力）。
 
-MUTANTS_TABLE
+| 版 | 書き換え | Lean の証明 | Python との突き合わせ（23,000 本） | 乱数の列で破れた性質 |
+|---|---|---|---|---|
+| M0 | なし（対照） | 通る（訳も同じ） | 食い違い 0 | なし |
+| M1 | 上限を1つ超える（`may_start` の `>=` を `>` に、`chosen` の `<` を `<=` に） | 通らない（`chosen_loop_spec`、`may_start_spec`） | 4,059 | `within_limit` |
+| M1a | `may_start` の自分の上限の検査だけを `>` に | 通らない（`may_start_spec`） | **0** | なし |
+| M1b | `chosen` の上限の検査だけを `<=` に | 通らない（`chosen_loop_spec`） | 741 | `some_candidate_starts` |
+| M2 | 優先を無視する | 通らない（`is_urgent_spec`） | 1,067 | `urgent_first`、`urgent_in_queue_order` |
+| M3 | 古い札を飛ばす（60 分待っても急ぎにしない） | 通らない（`is_urgent_spec`） | 1,121 | `urgent_first`、`urgent_in_queue_order` |
+| M4 | 同じ順位なら後ろの札を選ぶ | 通らない（`chosen_loop_spec`） | 1,003 | `fewest_running_repository_first` |
+| M5 | 独占の札で公平な順を止めない | 通らない（`chosen_loop_spec`） | 1,406 | `never_passes_exclusive`、`some_candidate_starts` |
+| M6 | リポジトリの実行数を無視する | 通らない（`chosen_loop_spec` ほか） | 161 | `fewest_running_repository_first` |
+| M7 | 旧版の札を位置の上限より1つ先まで始める | 通らない（`may_start_spec`） | 3,199 | `legacy_within_position` |
+
+「乱数の列で破れた性質」は `src/bin/check-properties.rs` が出す。`Properties.lean` の定理の文を Rust でそのまま書き、10 万本の列で `may_start` に当て、破れた定理の名前と最初の反例を出す。`urgent` などの言葉は `decide.rs` の関数を使わずに書き直してあるので、壊した版が言葉の意味まで変えることはない（最初は `is_urgent` を `decide.rs` から借りていて、M2・M3 で何も破れないと出た。借りるのをやめて直した）。壊していない版では 20 万本で破れなかった。
+
+証明が通らない場所はどれも `Refine.lean`（コードと `starts` の一致）で、`Properties.lean` までは届かない。性質はすべて主補題から導いているので、主補題が通らなければその先も確かめられない。どの性質が破れたかは、乱数の列が示す。反例は `target/mutants/RESULTS.md` と各版の `parity.log`・`properties.log` にある。
+
+M1a は答えが変わらない書き換えで、Python との食い違いも破れた性質も無い。`chosen` が候補ごとに自分の上限を確かめるので、`may_start` の自分の上限の検査は答えに効いていない（今の Python の規則でも同じで、二重の守りになっている）。それでも証明が通らないのは、`Refine.lean` の証明がコードの形（どの `if` があるか）に沿って書いてあるため。証明が通らないことは「コードが変わった」の合図で、規則が壊れたかどうかは突き合わせと乱数の列で見分ける。M6 では、使われなくなった `running_in_repo` を Aeneas が訳さないので、その補題も通らなくなる。
 
 ## Python との突き合わせ
 
@@ -123,7 +141,7 @@ Lean と Aeneas の設計の前に、助言者（Fable 5.2）に1回相談した
 4. `mixed_queues` は独占・requested・`now=None`・リポジトリ3つ以上を作らない。→ 広げた列を足した。
 5. 正本の版を固定する。→ 写しを sha256 で固定し、`~/.local` とずれたら突き合わせを止める。
 6. 証明の前に Rust 全体を Charon と Aeneas に通す。`usize` で統一し、`Option` は `match` で比べる。→ そうした。最初の通しで、添字の式への `match` を Aeneas が受け付けず、`let ticket = &tickets[position]` の形に直した。
-7. 壊した規則で `lake build` が落ちても、意味の違いによるものとは限らない。→ 壊していない版（M0）を同じ手順に通した。Python との突き合わせで、壊した版が意味の上でも違うことを見た。
+7. 壊した規則で `lake build` が落ちても、意味の違いによるものとは限らない。→ 壊していない版（M0）を同じ手順に通した。Python との突き合わせと、定理の文を Rust で当てる検査で、壊した版が意味の上でも違うことと、どの性質が破れるかを見た。実際に M1a は、証明が通らないのに意味は変わらない版だった。
 8. pilot の Lean の成果物を使い回し、Mathlib をビルドし直さない。→ そうした。
 
 証明が通らなかったときの相談について。証明の途中の失敗は、どれも tactic の書き方の問題だった（`simp` が進まない、組の射影が簡約されない、`step*` が `if True` で止まる、`ok v = ok b` を `cases` で分けられない）。性質の言い方や規則に関わる失敗は無かったので、相談せずに直した。指示の「毎回相談する」には沿っていない。
