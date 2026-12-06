@@ -176,7 +176,7 @@ M1a は答えが変わらない書き換えで、Python との食い違いも破
 - 入れ替えの前から待っている写し（f46d01bee と、fraktor-rs の main が走らせる 4e4f0ec2c）と新しい待つ側を、同じ列で 12 本走らせた。全部が終わり、走っている数は上限 2 を一度も超えなかった。判定役をわざと壊して全部始めさせると、同じ試験が上限超え（4本）を見つけた。
 - 判定役が必ず進めるのは、判定役を待つ札（新しい待つ側の札）だけ。自分で判定する古い写しの札は、その写しの規則で止まることがある。止まりの試験でも `older` は空き枠があるまま待ち続け、そのそばで判定役の札が進む。
 - fraktor-rs の札は、`scripts/check_pr.sh` がリポジトリの中の Python の写しを走らせる限り、自分で判定する札のまま来る。オーナーの狙い（版の混在の止まりを作りで無くす）を fraktor-rs で果たすには、`check_pr.sh` を `heavy-queue run` に向ける変更が前提になる。
-- launchd の上での動きは、エージェントを読み込むまで確かめられない。plist は `plutil -lint` を通しただけ。入れ替えの手順4で確かめる。
+- launchd の上での動きは、別の列のフォルダと別のラベルで `scripts/launchd-trial.sh` が確かめた。その場の判定役からの引き継ぎ、launchctl と status の pid の一致、kill の後の起こし直し、空いた枠の受け渡し、ログ、の全部が通った。本番のラベルでは入れ替えの手順4で見る。
 - 入れ替えはしていない。手順・元に戻す手順・時刻の案は下にあり、中将の判断を待つ。
 
 ## 作り
@@ -266,7 +266,7 @@ Quint や Veil でのやりとりのモデルは書いていない（任意の�
 ### 入れ替え
 
 3. `bash scripts/install.sh`。判定役を `~/.local/bin/heavy-queue-decider` に、待つ側を `~/.local/lib/heavy-queue/heavy_queue.py` に置く。`~/Library/LaunchAgents/local.heavy-queue.decider.plist` を置いて `launchctl bootstrap` し、常駐の判定役が起きてから `~/.local/bin/heavy-queue` を待つ側に付け替える。今の Python のモジュールは消さない。版を上げるときも同じ手順で、新しい常駐が前の判定役から引き継ぐ。
-4. launchd の上での動きを確かめる（ここまでは試験していない）。
+4. launchd の上での動きを確かめる。本番の列に触れない別の列のフォルダと別のラベル（`local.heavy-queue.decider.trial`）で、`scripts/launchd-trial.sh` が下の全部を確かめ、15 項目すべて通った（2026-12-07）。本番では同じことを本番のラベルで見る。
    - `launchctl print gui/$(id -u)/local.heavy-queue.decider` で state が running か。
    - `heavy-queue status` の2行目の pid が、`launchctl print` の pid と同じか（その場の判定役から引き継いだか）。
    - `heavy-queue run -- true` がすぐ 0 で終わるか。
