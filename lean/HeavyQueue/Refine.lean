@@ -475,4 +475,85 @@ theorem chosen_loop_spec (tickets : Slice Ticket) (machine : Usize) (now : Optio
       exact post_at_end hinv hge'
   · exact hinv
 
+@[step]
+theorem chosen_spec (tickets : Slice Ticket) (machine : Usize) (now : Option U64) (running : Usize) :
+    decide.chosen tickets machine now running ⦃ o => ChosenPost machine now tickets.val running.val o ⦄ := by
+  unfold decide.chosen
+  apply chosen_loop_spec
+  unfold ChosenInv
+  simp
+
+theorem before_antisymm {machine : Usize} {now : Option U64} {ts : List Ticket} {a b : Nat}
+    (h1 : before machine now ts a b) (h2 : before machine now ts b a) : a = b := by
+  unfold before at h1 h2; omega
+
+/-- `may_start` answers `true` exactly when `starts` holds. -/
+theorem may_start_spec (tickets : Slice Ticket) (index machine : Usize) (now : Option U64)
+    (hi : index.val < tickets.length) :
+    decide.may_start tickets index machine now
+      ⦃ b => (b = true ↔ starts machine now tickets.val index.val) ⦄ := by
+  unfold decide.may_start
+  step with Slice.index_usize_spec as ⟨own, hown⟩
+  have hget : tickets.val[index.val]! = own := by rw [get_bang _ _ hi, hown]
+  unfold starts
+  rw [hget]
+  by_cases hx : own.exclusive = true
+  · simp only [hx, ite_true, WP.spec_ok, decide_eq_true_eq]
+    constructor
+    · intro h; subst h; simp
+    · intro h; scalar_tac
+  · simp only [hx, Bool.false_eq_true, ite_false]
+    cases hrepo : own.repo with
+    | none =>
+      simp only
+      step with limit_spec as ⟨l, hl⟩
+      have hl' : l.val = lim machine own := hl
+      by_cases hlt : index < l
+      · simp only [hlt, ite_true]
+        step with exclusive_before_spec as ⟨b, hb⟩
+        try simp only [WP.spec_ok]
+        have hlt' : index.val < lim machine own := by scalar_tac
+        constructor
+        · intro hnb
+          refine ⟨hlt', fun q hq => ?_⟩
+          by_contra hq'
+          have : b = true := hb.mpr ⟨q, hq, by simpa using hq'⟩
+          simp_all
+        · rintro ⟨_, hno⟩
+          have : b = false := by
+            by_contra hbt
+            obtain ⟨q, hq, hqx⟩ := hb.mp (by simpa using hbt)
+            simp_all
+          simp [this]
+      · simp only [hlt, ite_false, WP.spec_ok, Bool.false_eq_true, false_iff, not_and]
+        intro h; scalar_tac
+    | some r =>
+      simp only
+      step with running_count_spec as ⟨run, hrun⟩
+      step with limit_spec as ⟨l, hl⟩
+      have hl' : l.val = lim machine own := hl
+      by_cases hge : run >= l
+      · simp only [hge, ite_true, WP.spec_ok, Bool.false_eq_true, false_iff, not_and]
+        intro hc
+        have := hc.2.2.2.2
+        rw [hget, ← hrun] at this
+        scalar_tac
+      · simp only [hge, ite_false]
+        step with chosen_spec as ⟨o, ho⟩
+        rw [hrun] at ho
+        cases o with
+        | none =>
+          unfold ChosenPost at ho
+          simp only [WP.spec_ok, Bool.false_eq_true, false_iff, not_and]
+          exact fun hc => absurd hc (ho index.val)
+        | some p =>
+          unfold ChosenPost at ho
+          obtain ⟨hcp, hminp⟩ := ho
+          simp only [WP.spec_ok, decide_eq_true_eq]
+          constructor
+          · intro h; subst h; exact ⟨hcp, hminp⟩
+          · rintro ⟨hci, hmini⟩
+            have := before_antisymm (hminp _ hci) (hmini _ hcp)
+            scalar_tac
+
 end heavy_queue.spec
