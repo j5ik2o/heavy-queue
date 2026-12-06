@@ -11,10 +11,11 @@
 # Exit codes other than the container's: 75 busy, 76 low memory, 77 no image,
 # 78 inference container not running, 79 stopped by the memory floor.
 # Usage: spark-entry.sh <slots> <volume yes|no> <memory GiB> <floor GiB> <cpus>
-#        <timeout s> <image> <jobs> -- <inner.sh args...>
+#        <timeout s> <image> <jobs> <watch floor GiB> -- <inner.sh args...>
+# The watch floor is the floor the watcher uses (the same as <floor> except in tests).
 set -uo pipefail
-slots=$1 volume=$2 mem=$3 floor=$4 cpus=$5 limit=$6 image=$7 jobs=$8
-shift 8
+slots=$1 volume=$2 mem=$3 floor=$4 cpus=$5 limit=$6 image=$7 jobs=$8 watch_floor=$9
+shift 9
 [ "${1:-}" = -- ] && shift
 label=heavy-queue-remote-check
 state=$HOME/.cache/heavy-queue-remote-check
@@ -63,9 +64,9 @@ fi
 (
   while sleep 10; do
     a=$(avail_gib)
-    if [ "$a" -lt "$floor" ]; then
+    if [ "$a" -lt "$watch_floor" ]; then
       echo "floor" > "$state/slot-$slot.stopped"
-      say "MemAvailable ${a}GiB < floor ${floor}GiB; killing $name"
+      say "MemAvailable ${a}GiB < floor ${watch_floor}GiB; killing $name"
       docker kill "$name" >/dev/null 2>&1
       exit
     fi

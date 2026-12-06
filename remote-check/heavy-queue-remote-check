@@ -134,7 +134,7 @@ while read -r a h slots volume; do
   event "start repo=$repo head=${head:0:9} base=${base:0:9} host=$h mem=${a}GiB log=$log_file"
   t0=$SECONDS
   # shellcheck disable=SC2029  # the command line is built here on purpose
-  ssh "${ssh_opts[@]}" "$h" "bash -c $(printf '%q' "$entry") spark-entry $slots $volume $mem_gib $floor_gib $cpus $limit_s $image $jobs -- $(printf '%q ' "$clone_url" "$base" "$head" "${args[@]+"${args[@]}"}")" \
+  ssh "${ssh_opts[@]}" "$h" "bash -c $(printf '%q' "$entry") spark-entry $slots $volume $mem_gib $floor_gib $cpus $limit_s $image $jobs ${HQRC_WATCH_FLOOR_GIB:-$floor_gib} -- $(printf '%q ' "$clone_url" "$base" "$head" "${args[@]+"${args[@]}"}")" \
     < "$bundle" 2>&1 | tee -a "$log_file"
   rc=${PIPESTATUS[0]}
   line="$(grep -a '^heavy-queue-remote-check: \(exit\|setup\) ' "$log_file" | tail -1)"
