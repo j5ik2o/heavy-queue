@@ -36,12 +36,18 @@ if [ -d /cache ] && [ -w /cache ]; then
   fi
   rm -rf "$HOME/.cargo/registry" "$HOME/.cargo/git"
   ln -s /cache/registry "$HOME/.cargo/registry" && ln -s /cache/git "$HOME/.cargo/git" || setup_failed cache-link
-  export CARGO_TARGET_DIR=/cache/target npm_config_cache=/cache/npm UV_CACHE_DIR=/cache/uv
+  # The build output stays at the repository's own target/, as on the Mac, and only
+  # its storage is the cache: CARGO_TARGET_DIR is inherited by the cargo metadata
+  # that tests run in their fixtures, which then land inside that target directory
+  # and are not scanned (fraktor-rs #1491; #1623 failed this way before).
+  ln -s /cache/target target || setup_failed target-link
+  export npm_config_cache=/cache/npm UV_CACHE_DIR=/cache/uv
 fi
 npm ci --no-audit --no-fund >/dev/null 2>&1 || setup_failed npm-ci
 echo "heavy-queue-remote-check: head $(git rev-parse --short HEAD) base $(git rev-parse --short "$base") setup $(($(date +%s) - t0))s"
 
 # The container has no machine queue; check_pr.sh must not look for one.
+unset CARGO_TARGET_DIR
 FRAKTOR_CHECK_PR_QUEUED=1 FRAKTOR_JOBS="${HQRC_JOBS:-2}" bash scripts/check_pr.sh "$@"
 rc=$?
 oom=$(awk '$1=="oom_kill"{print $2}' /sys/fs/cgroup/memory.events 2>/dev/null)
