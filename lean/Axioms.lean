@@ -12,5 +12,6 @@ import HeavyQueue
 #print axioms heavy_queue.spec.no_priority_past_share
 #print axioms heavy_queue.spec.some_candidate_starts
 #print axioms heavy_queue.spec.head_exclusive_starts
+#print axioms heavy_queue.spec.last_slot_kept_for_others
 #print axioms heavy_queue.spec.chosen_loop_spec
-#print axioms heavy_queue.spec.aged_waiting_loop_spec
+#print axioms heavy_queue.spec.waiting_loop_spec

@@ -5,9 +5,12 @@ the Rust decision. It reuses the pinned rule's Ticket and limits.
    repository runs the fewest tickets first, the earlier one among equals; the waited-over tier
    goes by queue position alone (元帥 msg_07be4ba44e69, option a), so none of it waits forever.
    `aged_order="per_repo"` keeps the per-repository order there (option b, for the simulation).
-2. Priority tickets use at most `machine - 1` slots. With `machine == 1`, a priority ticket does
-   not start right after another priority start while a ticket that waited over AGED_SECONDS
-   waits (`last_priority` is the class of the decider's last start).
+2. With two slots or more, the last free slot is kept for a ticket that is not a priority ticket
+   only while such a ticket waits and none of them runs, so at least one of them can run;
+   otherwise priority tickets may use every slot (元帥 msg_ba34bf024aad and msg_0e210c9356a1).
+   With `machine == 1`, a priority ticket does not start right after a priority start while a
+   ticket that waited over AGED_SECONDS waits (`last_priority` is the class of the decider's last
+   start).
 3. Exclusive tickets and tickets of older copies (no repository) are judged as before.
 """
 
@@ -38,7 +41,6 @@ def next_index(
         t for position, t in enumerate(tickets) if t.started or (t.repo is None and position < limit(t))
     ]
     per_repo = Counter(t.repo for t in running)
-    priority_running = sum(1 for t in running if t.priority)
     candidates = []
     for position, t in enumerate(tickets):
         if t.exclusive:
@@ -46,13 +48,15 @@ def next_index(
         if t.started or t.repo is None or t.name in skip or len(running) >= limit(t):
             continue
         candidates.append((tier(t, now), position, t))
+    others_waiting = any(level != 0 for level, _, _ in candidates)
     aged_waiting = any(level == 1 for level, _, _ in candidates)
+    others_running = sum(1 for t in running if not t.priority)
 
     def allowed(level: int) -> bool:
         if level != 0:
             return True
         if machine >= 2:
-            return priority_running < machine - 1
+            return not others_waiting or others_running > 0 or len(running) + 1 < machine
         return not (last_priority and aged_waiting)
 
     keys = []

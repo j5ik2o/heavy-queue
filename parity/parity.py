@@ -63,6 +63,28 @@ def broad_queues(count: int, seed: int):
         yield tickets, chooser.randint(0, 6), None if chooser.random() < 0.15 else now
 
 
+def priority_queues(count: int, seed: int):
+    """Only priority tickets wait (some tickets of either kind run); then the same queue with a
+    ticket that is not a priority ticket queued last (元帥 msg_ba34bf024aad)."""
+    chooser = random.Random(seed)
+    for _ in range(count):
+        now = REAL_NOW + chooser.random() * 1000
+        tickets = []
+        for position in range(chooser.randint(1, 8)):
+            started = chooser.random() < 0.4
+            tickets.append(rules.Ticket(
+                f"{position:02d}", 1, "/w", now - chooser.choice((60.0, 2 * rules.AGED_SECONDS)),
+                exclusive=False, requested=chooser.choice((None, None, 1, 9)), legacy=False, started=started,
+                repo=chooser.choice(("o/a", "o/b", "o/c")),
+                priority="bug:#1" if (not started or chooser.random() < 0.5) else None, ages=True,
+            ))
+        machine, last = chooser.randint(1, 5), chooser.random() < 0.5
+        yield tickets, machine, now, last
+        late = rules.Ticket("99", 1, "/w", now - chooser.choice((60.0, 2 * rules.AGED_SECONDS)), False, None,
+                            False, False, chooser.choice(("o/a", "o/d")), ages=True)
+        yield tickets + [late], machine, now, last
+
+
 def text(value: str | None) -> str:
     return "-" if value is None else "x" + value.encode().hex()
 
@@ -94,6 +116,7 @@ def main() -> int:
             (f"skip:{seed}", (t, m, now, frozenset(x.name for x in t if chooser.random() < 0.3), chooser.random() < 0.5))
             for t, m, now in broad_queues(count, seed)
         ]
+    cases += [("priority-only", (t, m, now, frozenset(), last)) for t, m, now, last in priority_queues(count, 7)]
     # The tiered rule is the reference; on plain queues the pinned rule must agree with it too.
     expected, unpinned = [], 0
     for _, (t, m, now, skip, last) in cases:

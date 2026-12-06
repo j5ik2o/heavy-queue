@@ -130,7 +130,9 @@ class DeciderTest(unittest.TestCase):
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                return int(lock.read_text().strip())
+                # The holder truncates the file before it writes its pid.
+                text = lock.read_text().strip()
+                return int(text) if text else -1
         return None
 
     def stop_decider(self) -> None:
@@ -361,6 +363,35 @@ class DeciderTest(unittest.TestCase):
             (self.queue / (started[0].name + ".started")).unlink()
             started[0].unlink()
         self.assertEqual([name.split("-")[0] for name in order], ["prio", "aged", "prio", "aged", "prio", "aged"])
+
+    def started_ticket(self, number: int, name: str, repo: str, priority: str | None = None) -> None:
+        path = self.client_ticket(number, name, repo, 60, priority)
+        (self.queue / (path.name + ".started")).touch()
+
+    def test_with_others_already_running_priority_takes_the_free_slots(self) -> None:
+        self.set_machine_limit(4)
+        self.started_ticket(0, "other-running-a", "o/a")
+        self.started_ticket(1, "other-running-b", "o/b")
+        self.client_ticket(2, "other-c", "o/c", 60)
+        self.client_ticket(3, "other-d", "o/d", 60)
+        self.client_ticket(4, "prio-1", "o/fraktor", 60, priority="bug:#1")
+        self.client_ticket(5, "prio-2", "o/fraktor", 60, priority="bug:#2")
+        self.decider_pass()
+        self.assertEqual(sorted(self.granted()), ["other-running-a", "other-running-b", "prio-1", "prio-2"])
+
+    def test_only_priority_waiting_uses_every_slot_and_a_later_ticket_gets_the_next_one(self) -> None:
+        self.set_machine_limit(2)
+        first = self.client_ticket(0, "prio-1", "o/fraktor", 60, priority="bug:#1")
+        self.client_ticket(1, "prio-2", "o/fraktor", 60, priority="bug:#2")
+        self.client_ticket(2, "prio-3", "o/fraktor", 60, priority="bug:#3")
+        self.decider_pass()
+        self.assertEqual(sorted(self.granted()), ["prio-1", "prio-2"])
+        self.client_ticket(3, "other", "o/takt", 60)
+        # One priority run ends: the freed slot goes to the ticket that is not a priority ticket.
+        (self.queue / (first.name + ".started")).unlink()
+        first.unlink()
+        self.decider_pass()
+        self.assertEqual(sorted(self.granted()), ["other", "prio-2"])
 
     # Ported from the Python copy's tests of its ticket module (oracle/check_pr_queue_test.py).
 

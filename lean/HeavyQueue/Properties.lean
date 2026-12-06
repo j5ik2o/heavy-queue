@@ -120,6 +120,23 @@ theorem aged_passed_only_by_priority_or_older {i a : Nat} (hs : starts machine n
     simp only [ite_true] at hb
     exact ⟨h1, by scalar_tac⟩
 
+/-- 元帥 msg_0e210c9356a1. With two slots or more, while a ticket that is not a priority ticket
+waits with room and none of them runs, the last free slot does not go to a priority ticket.
+(Informal proof: then priority tickets may not take a slot, by the definition of `prioAllowed`.) -/
+theorem last_slot_kept_for_others {i a : Nat} (hs : starts machine now last ts i)
+    (hx : ts[i]!.exclusive = false) {r : Usize} (hr : ts[i]!.repo = some r) (hm : 2 ≤ machine.val)
+    (hnone : othersRunning machine ts = 0) (ha : hasRoom machine ts (running machine ts) a)
+    (hta : tierOf now ts[a]! ≠ 0) (hlast : machine.val ≤ running machine ts + 1) :
+    ts[i]!.priority = false := by
+  cases hp : ts[i]!.priority
+  · rfl
+  · have hal := priority_within_share hs hx hr hp
+    simp only [prioAllowed, hm, ite_true] at hal
+    rcases hal with h | h | h
+    · exact absurd ⟨a, ha, by simp only [sought, Bool.false_eq_true, ite_false]; exact hta⟩ h
+    · scalar_tac
+    · scalar_tac
+
 /-- With priority tickets at their share, the ticket that starts is not a priority ticket. -/
 theorem no_priority_past_share {i : Nat} (hs : starts machine now last ts i) (hx : ts[i]!.exclusive = false)
     {r : Usize} (hr : ts[i]!.repo = some r) (hfull : ¬ prioAllowed machine now ts (running machine ts) last) :
@@ -133,18 +150,20 @@ end
 /-! ## (2) A free slot is used -/
 
 /-- The code's `allowed` is `prioAllowed`. -/
-theorem allowed_iff {tickets : Slice Ticket} {machine run pr : Usize} {now : Option U64} {last w al : Bool}
+theorem allowed_iff {tickets : Slice Ticket} {machine run orun : Usize} {now : Option U64} {last ow aw al : Bool}
     (hrun : run.val = running machine tickets.val)
-    (hw : w = true ↔ agedWaiting machine now tickets.val run.val)
-    (hpr : pr.val = priorityRunning machine tickets.val)
-    (hal : al = true ↔ (if 2 ≤ machine.val then pr.val + 1 < machine.val else ¬ (last = true ∧ w = true))) :
+    (how : ow = true ↔ waitingFor machine now tickets.val run.val false)
+    (haw : aw = true ↔ waitingFor machine now tickets.val run.val true)
+    (horun : orun.val = othersRunning machine tickets.val)
+    (hal : al = true ↔ (if 2 ≤ machine.val then ¬ (ow = true) ∨ 0 < orun.val ∨ run.val + 1 < machine.val
+      else ¬ (last = true ∧ aw = true))) :
     (al = true) ↔ prioAllowed machine now tickets.val (running machine tickets.val) last := by
   rw [hal]
   unfold prioAllowed
-  rw [← hrun, ← hpr]
+  rw [← hrun, ← horun]
   split
-  · rfl
-  · rw [hw]
+  · rw [how]
+  · rw [haw]
 
 /-- Informal proof. Run the code's pieces on the queue: `chosen` returns the least candidate,
 which exists when any candidate does, and `may_start` lets it start. -/
@@ -154,10 +173,19 @@ theorem some_candidate_starts (tickets : Slice Ticket) (machine : Usize) (now : 
     ∃ i : Usize, i.val < tickets.length ∧
       decide.may_start tickets i machine now last ⦃ b => b = true ⦄ := by
   obtain ⟨run, hrun⟩ := WP.spec_exists (running_count_spec tickets machine)
-  obtain ⟨w, hw⟩ := WP.spec_exists (aged_waiting_spec tickets machine now run)
-  obtain ⟨pr, hpr⟩ := WP.spec_exists (priority_running_spec tickets machine)
-  obtain ⟨al, hal⟩ := WP.spec_exists (priority_allowed_spec machine pr last w)
-  have hal' := allowed_iff hrun hw hpr hal
+  obtain ⟨ow, how⟩ := WP.spec_exists (waiting_spec tickets machine now run false)
+  obtain ⟨aw, haw⟩ := WP.spec_exists (waiting_spec tickets machine now run true)
+  obtain ⟨orun, horun⟩ := WP.spec_exists (others_running_spec tickets machine)
+  -- A candidate has room, so fewer tickets run than the machine-wide limit.
+  have hroom : run.val + 1 ≤ Usize.max := by
+    have hl := hc.1.2.2.2.2
+    have hlm : lim machine tickets.val[j]! ≤ machine.val := by
+      unfold lim limOf
+      split <;> scalar_tac
+    rw [← hrun] at hl
+    scalar_tac
+  obtain ⟨al, hal⟩ := WP.spec_exists (priority_allowed_spec machine run orun last ow aw hroom)
+  have hal' := allowed_iff hrun how haw horun hal
   obtain ⟨o, ho⟩ := WP.spec_exists (chosen_spec tickets machine now run al)
   rw [hrun] at ho
   cases o with
