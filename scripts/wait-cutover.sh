@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Wait for the cutover's conditions: fraktor-rs main runs `heavy-queue run` from check_pr.sh, and
+# the queue holds at most 5 tickets. Also ends when main changes either queue script, to look again.
+set -u
+repo=/Users/j5ik2o/orca/workspaces/fraktor-ng-rs/booby-2
+queue="$HOME/.cache/fraktor-rs/check-pr-queue"
+files="scripts/check_pr.sh scripts/check_pr_queue.py"
+git -C "$repo" fetch -q origin main
+start=$(git -C "$repo" rev-parse "origin/main:scripts/check_pr.sh" "origin/main:scripts/check_pr_queue.py" 2>/dev/null | tr '\n' ' ')
+while :; do
+  git -C "$repo" fetch -q origin main 2>/dev/null
+  now=$(git -C "$repo" rev-parse "origin/main:scripts/check_pr.sh" "origin/main:scripts/check_pr_queue.py" 2>/dev/null | tr '\n' ' ')
+  script=$(git -C "$repo" show origin/main:scripts/check_pr.sh 2>/dev/null)
+  tickets=$(ls "$queue"/*.ticket 2>/dev/null | wc -l | tr -d ' ')
+  if grep -q "heavy-queue run" <<<"$script" && ! grep -q "check_pr_queue.py run" <<<"$script" && [ "$tickets" -le 5 ]; then
+    echo "ready: main $(git -C "$repo" rev-parse --short origin/main) calls heavy-queue run; tickets $tickets"; exit 0
+  fi
+  if [ "$now" != "$start" ]; then
+    echo "changed: main $(git -C "$repo" rev-parse --short origin/main) changed the queue scripts; tickets $tickets"; exit 0
+  fi
+  sleep 120
+done
