@@ -246,7 +246,7 @@ class DeciderTest(unittest.TestCase):
         first = self.held_decider_pid()
         os.kill(first, signal.SIGKILL)
         # The waiting client starts a new decider; it finds "a" running from its marker.
-        wait_until(lambda: (self.decider_pid() or 0) > 0 and self.decider_pid() != first)
+        wait_until(lambda: (pid := self.decider_pid()) is not None and pid > 0 and pid != first)
         self.hold_still(2.0, ["a"])
         self.assertEqual(len(self.tickets()), 2)
         self.release("a")
@@ -269,6 +269,17 @@ class DeciderTest(unittest.TestCase):
         self.addCleanup(process.wait, TIMEOUT)
         self.addCleanup(process.kill)
         return process
+
+    def test_the_events_log_has_one_line_per_start_with_the_running_count_and_limit(self) -> None:
+        self.set_machine_limit(2)
+        self.client_ticket(0, "prio-1", "o/fraktor", 60, priority="bug:#1")
+        self.client_ticket(1, "other", "o/takt", 2 * 3600)
+        self.decider_pass()
+        lines = (self.queue / "decider-events.log").read_text().splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d start \S+-100\.ticket prio-1 "
+                                   r'reason="priority" running=0 limit=2$')
+        self.assertRegex(lines[1], r' start \S+-101\.ticket other reason="waited over an hour" running=1 limit=2$')
 
     def test_a_second_on_demand_decider_exits_at_once(self) -> None:
         self.set_machine_limit(1)
