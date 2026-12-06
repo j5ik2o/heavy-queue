@@ -103,9 +103,12 @@ class DeciderTest(unittest.TestCase):
         for name, process in self.processes.items():
             self.release(name)
         for process in self.processes.values():
-            if process.poll() is None:
-                process.kill()
-            process.wait(timeout=TIMEOUT)
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                # A queue process passes SIGTERM on to its command, so no command is left behind.
+                process.terminate()
+                process.wait(timeout=TIMEOUT)
 
     def decider_pid(self) -> int | None:
         lock = self.queue / ".decider.lock"
@@ -280,6 +283,28 @@ class DeciderTest(unittest.TestCase):
         self.hold(ticket)
         clock = lambda s: time.strftime("%H:%M:%S", time.localtime(s))  # noqa: E731
         self.assertIn(f"実行中: pid {os.getpid()} /marked（{clock(0)} に並び、{clock(began)} から実行）", self.status())
+
+    def test_install_and_rollback_switch_the_link_without_loading_an_agent(self) -> None:
+        lib, bin_dir, agents = (self.workspace / name for name in ("lib", "bin", "agents"))
+        lib.mkdir()
+        (lib / "check_pr_queue.py").write_text("# the Python copy\n")
+        dirs = {"HEAVY_QUEUE_LIB": str(lib), "HEAVY_QUEUE_BIN": str(bin_dir), "HEAVY_QUEUE_AGENTS": str(agents)}
+        subprocess.run(["bash", str(ROOT / "scripts/install.sh"), "--no-launchd"], env={**os.environ, **dirs},
+                       check=True, capture_output=True, timeout=TIMEOUT)
+        link = bin_dir / "heavy-queue"
+        self.assertEqual(link.resolve(), (lib / "heavy_queue.py").resolve())
+        self.assertTrue((agents / "local.heavy-queue.decider.plist").exists())
+        env = {**self.env(1), "HEAVY_QUEUE_DECIDER": str(bin_dir / "heavy-queue-decider")}
+        self.set_machine_limit(1)
+        result = subprocess.run([str(link), "run", "--", sys.executable, "-c", "raise SystemExit(4)"],
+                                env=env, capture_output=True, text=True, timeout=TIMEOUT)
+        self.assertEqual((result.returncode, result.stderr), (4, ""))
+        self.assertEqual(self.tickets(), [])
+        subprocess.run(["bash", str(ROOT / "scripts/rollback.sh"), "--no-launchd"], env={**os.environ, **dirs},
+                       check=True, capture_output=True, timeout=TIMEOUT)
+        self.assertEqual(link.resolve(), (lib / "check_pr_queue.py").resolve())
+        self.assertFalse((agents / "local.heavy-queue.decider.plist").exists())
+        self.assertTrue((bin_dir / "heavy-queue-decider").exists())
 
 
 if __name__ == "__main__":
