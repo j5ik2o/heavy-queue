@@ -16,6 +16,8 @@ use crate::tickets::{self, TicketFile};
 
 pub const START_LOCK: &str = ".start.lock";
 pub const DECIDER_LOCK: &str = ".decider.lock";
+/// Held for life by the resident decider (the LaunchAgent's), also while it waits for DECIDER_LOCK.
+pub const RESIDENT_LOCK: &str = ".decider.resident";
 pub const DEFAULT_SLOTS: usize = 3;
 pub const PASS_INTERVAL: Duration = Duration::from_millis(250);
 const PROCESS_INTERVAL: Duration = Duration::from_secs(5);
@@ -132,20 +134,55 @@ impl Decider {
             }
             break;
         }
+        tickets::drop_orphan_markers(&queue.dir);
         lock.unlock()?;
         Ok(Pass { live: tickets.len(), granted })
     }
 }
 
-/// Hold the decider lock and judge the queue every PASS_INTERVAL. Returns at once when another
-/// decider holds the lock, and after `idle_exit` with no ticket when it is given.
-pub fn run(queue: &Queue, idle_exit: Option<Duration>) -> std::io::Result<()> {
+pub enum Mode {
+    /// The LaunchAgent's decider: waits for the decider lock and keeps it.
+    Resident,
+    /// Started by a waiting run: gives way to a resident, and ends after `idle` with no ticket
+    /// or once its queue directory is gone.
+    OnDemand { idle: Duration },
+}
+
+fn held(file: &File) -> std::io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+fn resident_waiting(queue: &Queue) -> bool {
+    File::open(queue.dir.join(RESIDENT_LOCK)).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
+/// Hold the decider lock and judge the queue every PASS_INTERVAL. A second resident, or an
+/// on-demand decider that finds the lock taken, returns at once.
+pub fn run(queue: &Queue, mode: Mode) -> std::io::Result<()> {
     std::fs::create_dir_all(&queue.dir)?;
+    let _resident = match mode {
+        Mode::Resident => {
+            let file = OpenOptions::new().create(true).truncate(false).write(true).open(queue.dir.join(RESIDENT_LOCK))?;
+            if !held(&file)? {
+                return Ok(());
+            }
+            Some(file)
+        }
+        Mode::OnDemand { .. } => None,
+    };
     let mut lock = OpenOptions::new().create(true).truncate(false).write(true).open(queue.dir.join(DECIDER_LOCK))?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(()),
-        Err(TryLockError::Error(e)) => return Err(e),
+    match mode {
+        // An on-demand decider sees this resident waiting and ends within one pass.
+        Mode::Resident => lock.lock()?,
+        Mode::OnDemand { .. } => {
+            if !held(&lock)? {
+                return Ok(());
+            }
+        }
     }
     lock.set_len(0)?;
     writeln!(lock, "{}", std::process::id())?;
@@ -157,10 +194,11 @@ pub fn run(queue: &Queue, idle_exit: Option<Duration>) -> std::io::Result<()> {
             Ok(_) => {}
             Err(e) => eprintln!("heavy-queue-decider: {e}"),
         }
-        // A removed queue directory ends an on-demand decider (a test's temporary queue).
-        let removed = !queue.dir.join(DECIDER_LOCK).exists();
-        if idle_exit.is_some_and(|idle| removed || idle_since.elapsed() >= idle) {
-            return Ok(());
+        if let Mode::OnDemand { idle } = mode {
+            let removed = !queue.dir.join(DECIDER_LOCK).exists();
+            if removed || resident_waiting(queue) || idle_since.elapsed() >= idle {
+                return Ok(());
+            }
         }
         std::thread::sleep(PASS_INTERVAL);
     }

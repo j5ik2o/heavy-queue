@@ -1,5 +1,8 @@
 //! heavy-queue-decider run [--idle-exit <seconds>] | status | pass
 //!
+//! `run` alone is the resident decider (the LaunchAgent's); with --idle-exit it is an on-demand
+//! one that a waiting run starts, and gives way to a resident. `pass` judges once (tests).
+//!
 //! The queue directory and the limit file come from the same variables as heavy-queue's.
 
 use std::collections::HashMap;
@@ -14,7 +17,8 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("run") => {
             let idle = args.iter().position(|a| a == "--idle-exit").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
-            if let Err(e) = decider::run(&queue, idle.map(Duration::from_secs)) {
+            let mode = idle.map_or(decider::Mode::Resident, |s| decider::Mode::OnDemand { idle: Duration::from_secs(s) });
+            if let Err(e) = decider::run(&queue, mode) {
                 eprintln!("heavy-queue-decider: {e}");
                 std::process::exit(1);
             }

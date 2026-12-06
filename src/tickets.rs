@@ -181,6 +181,19 @@ pub fn grant(directory: &Path, name: &str) -> std::io::Result<()> {
     File::create(&marker)?.flush()
 }
 
+/// Remove markers whose ticket is gone: a run that ended just as the decider started it.
+pub fn drop_orphan_markers(directory: &Path) {
+    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        if let Some(ticket) = name.strip_suffix(".started").filter(|t| t.ends_with(".ticket")) {
+            if !directory.join(ticket).exists() {
+                let _removed = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

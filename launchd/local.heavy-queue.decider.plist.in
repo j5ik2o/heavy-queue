@@ -15,8 +15,6 @@
   <true/>
   <key>ThrottleInterval</key>
   <integer>5</integer>
-  <key>ProcessType</key>
-  <string>Background</string>
   <key>StandardErrorPath</key>
   <string>@HOME@/Library/Logs/heavy-queue-decider.log</string>
 </dict>

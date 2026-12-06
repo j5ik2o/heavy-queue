@@ -182,8 +182,11 @@ def decider_binary(env: Mapping[str, str]) -> str:
     explicit = env.get(DECIDER_ENV)
     if explicit:
         return explicit
-    beside = Path(__file__).resolve().parent / "heavy-queue-decider"
-    return shutil.which("heavy-queue-decider") or str(beside)
+    # Installed, the binary sits beside the heavy-queue link, and this file in the lib directory.
+    for directory in (Path(sys.argv[0]).absolute().parent, Path(__file__).resolve().parent):
+        if (directory / "heavy-queue-decider").is_file():
+            return str(directory / "heavy-queue-decider")
+    return shutil.which("heavy-queue-decider") or "heavy-queue-decider"
 
 
 def decider_alive(directory: Path) -> bool:
@@ -200,14 +203,17 @@ def decider_alive(directory: Path) -> bool:
 
 
 def start_decider(directory: Path, env: Mapping[str, str]) -> None:
-    """Start a decider for this queue; if another wins the lock first, this one exits at once."""
-    log = (directory / ".decider.log").open("a")
-    with log:
-        subprocess.Popen(
-            [decider_binary(env), "run", "--idle-exit", str(IDLE_EXIT_SECONDS)],
-            env={**env, QUEUE_DIR_ENV[0]: str(directory)}, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-            start_new_session=True,
-        )
+    """Start an on-demand decider for this queue; if another wins the lock first, it exits at once."""
+    binary = decider_binary(env)
+    try:
+        with (directory / ".decider.log").open("a") as log:
+            subprocess.Popen(
+                [binary, "run", "--idle-exit", str(IDLE_EXIT_SECONDS)],
+                env={**env, QUEUE_DIR_ENV[0]: str(directory)}, cwd=directory,
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+            )
+    except OSError as error:
+        print(f"heavy-queue: 判定役を起こせません（{binary}: {error}）。起こせるまで待ちます", file=sys.stderr)
 
 
 def wait_for_slot(directory: Path, path: Path, requested: int | None, env: Mapping[str, str]) -> None:

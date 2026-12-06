@@ -18,12 +18,13 @@ decider="$root/target/release/heavy-queue-decider"
 # Each file is replaced by a rename, so a run that starts meanwhile reads whole files.
 cp "$decider" "$bin/.heavy-queue-decider.tmp" && mv -f "$bin/.heavy-queue-decider.tmp" "$bin/heavy-queue-decider"
 install -m 0755 "$root/client/heavy_queue.py" "$lib/.heavy_queue.py.tmp" && mv -f "$lib/.heavy_queue.py.tmp" "$lib/heavy_queue.py"
-ln -sfn "$lib/heavy_queue.py" "$bin/.heavy-queue.tmp" && mv -f "$bin/.heavy-queue.tmp" "$bin/heavy-queue"
 plist="$agents/local.heavy-queue.decider.plist"
 sed -e "s|@BIN@|$bin|g" -e "s|@HOME@|$HOME|g" "$root/launchd/local.heavy-queue.decider.plist.in" > "$plist.tmp"
 plutil -lint "$plist.tmp" >/dev/null && mv -f "$plist.tmp" "$plist"
+# The resident decider starts before any run waits for it; an on-demand one gives way to it.
 if $launchd; then
   launchctl bootout "gui/$(id -u)/local.heavy-queue.decider" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$plist"
 fi
+ln -sfn "$lib/heavy_queue.py" "$bin/.heavy-queue.tmp" && mv -f "$bin/.heavy-queue.tmp" "$bin/heavy-queue"
 echo "heavy-queue: $bin/heavy-queue -> $lib/heavy_queue.py, decider $bin/heavy-queue-decider, agent $plist (loaded: $launchd)"

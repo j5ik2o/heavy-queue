@@ -22,7 +22,16 @@ CLIENT = ROOT / "client" / "heavy_queue.py"
 DECIDER = Path(os.environ.get("HEAVY_QUEUE_DECIDER") or ROOT / "target" / "release" / "heavy-queue-decider")
 HISTORICAL = ROOT / "tests" / "historical"
 # The rule without aging (c37e905e4 to 11ac39c49), and the current rule before the stall skip.
-WITHOUT_AGING, BEFORE_SKIP = "11ac39c49", "16ea8ef87"
+WITHOUT_AGING, BEFORE_SKIP, CURRENT, POSITIONAL = "11ac39c49", "16ea8ef87", "f46d01bee", "4e4f0ec2c"
+# A short command: marks itself running while it runs, then finished.
+SHORT = (
+    "import os, sys, time\n"
+    "d, name = sys.argv[1], sys.argv[2]\n"
+    "open(os.path.join(d, 'running-' + name), 'w').close()\n"
+    "time.sleep(0.4)\n"
+    "os.remove(os.path.join(d, 'running-' + name))\n"
+    "open(os.path.join(d, 'finished-' + name), 'w').close()\n"
+)
 WORK = (
     "import os, sys, time\n"
     "log, name = sys.argv[1], sys.argv[2]\n"
@@ -216,12 +225,63 @@ class DeciderTest(unittest.TestCase):
         self.release("a")
         wait_until(lambda: (self.workspace / "done-a").exists())
 
-    def test_a_second_decider_exits_at_once(self) -> None:
+    def resident(self) -> subprocess.Popen:
+        process = subprocess.Popen([str(DECIDER), "run"], env=self.env(), stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait, TIMEOUT)
+        self.addCleanup(process.kill)
+        return process
+
+    def test_a_second_on_demand_decider_exits_at_once(self) -> None:
         self.set_machine_limit(1)
         self.start("a")
         wait_until(lambda: self.decider_pid() is not None)
+        second = subprocess.run([str(DECIDER), "run", "--idle-exit", "60"], env=self.env(), timeout=TIMEOUT)
+        self.assertEqual(second.returncode, 0)
+
+    def test_the_resident_decider_takes_over_from_an_on_demand_one_while_tickets_wait(self) -> None:
+        self.set_machine_limit(1)
+        self.start("a")
+        wait_until(lambda: self.started() == ["a"])
+        self.start("b")
+        on_demand = self.decider_pid()
+        resident = self.resident()
+        wait_until(lambda: self.decider_pid() == resident.pid)
+        self.assertNotEqual(on_demand, resident.pid)
+        self.hold_still(1.0, ["a"])
+        self.release("a")
+        wait_until(lambda: self.started() == ["a", "b"])
+        self.assertEqual(self.decider_pid(), resident.pid)
+
+    def test_a_second_resident_decider_exits_at_once(self) -> None:
+        self.queue.mkdir()
+        first = self.resident()
+        wait_until(lambda: self.decider_pid() == first.pid)
         second = subprocess.run([str(DECIDER), "run"], env=self.env(), timeout=TIMEOUT)
         self.assertEqual(second.returncode, 0)
+        self.assertEqual(self.decider_pid(), first.pid)
+
+    def test_new_runs_and_the_copies_waiting_at_cutover_all_finish_within_the_limit(self) -> None:
+        self.set_machine_limit(2)
+        self.queue.mkdir()
+        runs = []
+        for number in range(12):
+            copy = [None, CURRENT, POSITIONAL][number % 3]
+            entry = CLIENT if copy is None else HISTORICAL / copy / "check_pr_queue.py"
+            runs.append(subprocess.Popen(
+                [sys.executable, str(entry), "run", "--", sys.executable, "-c", SHORT, str(self.workspace), f"r{number}"],
+                env=self.env(), cwd=self.repository("abc"[number % 2]), stderr=subprocess.DEVNULL,
+            ))
+            time.sleep(0.05)
+        most = 0
+        deadline = time.monotonic() + 3 * TIMEOUT
+        while any(run.poll() is None for run in runs):
+            self.assertLess(time.monotonic(), deadline, "a run never finished")
+            most = max(most, len(list(self.workspace.glob("running-*"))))
+            time.sleep(0.02)
+        self.assertEqual([run.returncode for run in runs], [0] * 12)
+        self.assertEqual(len(list(self.workspace.glob("finished-*"))), 12)
+        self.assertLessEqual(most, 2)
+        self.assertGreaterEqual(most, 1)
 
     def test_status_names_the_decider_and_the_tickets(self) -> None:
         self.set_machine_limit(1)
@@ -294,12 +354,19 @@ class DeciderTest(unittest.TestCase):
         link = bin_dir / "heavy-queue"
         self.assertEqual(link.resolve(), (lib / "heavy_queue.py").resolve())
         self.assertTrue((agents / "local.heavy-queue.decider.plist").exists())
-        env = {**self.env(1), "HEAVY_QUEUE_DECIDER": str(bin_dir / "heavy-queue-decider")}
+        # The installed link finds the decider beside itself: no variable, and not on PATH.
+        env = {k: v for k, v in self.env(1).items() if k != "HEAVY_QUEUE_DECIDER"}
+        env["PATH"] = os.pathsep.join(
+            d for d in env.get("PATH", "").split(os.pathsep) if d and not (Path(d) / "heavy-queue-decider").exists()
+        )
         self.set_machine_limit(1)
         result = subprocess.run([str(link), "run", "--", sys.executable, "-c", "raise SystemExit(4)"],
                                 env=env, capture_output=True, text=True, timeout=TIMEOUT)
         self.assertEqual((result.returncode, result.stderr), (4, ""))
         self.assertEqual(self.tickets(), [])
+        listing = subprocess.run([str(link), "status"], env=env, capture_output=True, text=True, timeout=TIMEOUT)
+        self.assertEqual(listing.returncode, 0, listing.stderr)
+        self.assertIn("heavy-queue の同時実行の上限: 1", listing.stdout)
         subprocess.run(["bash", str(ROOT / "scripts/rollback.sh"), "--no-launchd"], env={**os.environ, **dirs},
                        check=True, capture_output=True, timeout=TIMEOUT)
         self.assertEqual(link.resolve(), (lib / "check_pr_queue.py").resolve())
