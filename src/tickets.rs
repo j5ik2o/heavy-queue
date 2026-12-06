@@ -26,6 +26,9 @@ pub struct TicketFile {
     pub ages: bool,
     /// The owner waits for the decider to start it and never judges itself.
     pub decider: bool,
+    /// The owner writes the running marker once its command runs, so a start it never confirms
+    /// can be taken back.
+    pub confirms: bool,
 }
 
 /// The file a waiting run of the decider's client creates, under the start lock, once its command runs.
@@ -107,6 +110,7 @@ pub fn from_object(name: &str, object: &Object, started: bool, began: Option<f64
         priority: text(json::get(object, "priority")),
         ages: json::get(object, "ages") == Some(&Value::Bool(true)),
         decider: json::get(object, "decider") == Some(&Value::Bool(true)),
+        confirms: json::get(object, "confirms") == Some(&Value::Bool(true)),
     })
 }
 

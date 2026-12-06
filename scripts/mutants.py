@@ -19,22 +19,19 @@ MUTANTS = [
     ("M0", "baseline: no change", None, None),
     ("M1", "one past the limit: `>=` to `>` in may_start and `<` to `<=` in chosen",
      [("if running >= limit(machine, own.requested)", "if running > limit(machine, own.requested)"),
-      ("if !ticket.started && running < limit(machine, ticket.requested)",
-       "if !ticket.started && running <= limit(machine, ticket.requested)")], None),
+      ("if !ticket.started && running < limit(machine, ticket.requested) {\n            match ticket.repo {\n                Some(repo) => {\n                    let level",
+       "if !ticket.started && running <= limit(machine, ticket.requested) {\n            match ticket.repo {\n                Some(repo) => {\n                    let level")], None),
     ("M1a", "one past the limit in may_start only (chosen still checks each candidate's limit)",
      [("if running >= limit(machine, own.requested)", "if running > limit(machine, own.requested)")], None),
-    ("M1b", "one past the limit in chosen only (may_start still checks its own limit)",
-     [("if !ticket.started && running < limit(machine, ticket.requested)",
-       "if !ticket.started && running <= limit(machine, ticket.requested)")], None),
-    ("M2", "priority ignored", [("    if ticket.priority {\n        return true;\n    }\n", "")], None),
-    ("M3", "aged tickets skipped: waiting AGED_TICKS no longer makes a ticket urgent",
-     [("    if !ticket.ages {", "    if true {")], None),
-    ("M4", "ties go to the later ticket", [("!best_urgent && count < best_count", "!best_urgent && count <= best_count")], None),
-    ("M5", "an exclusive ticket no longer stops the fair order",
-     [("        if ticket.exclusive {\n            break;\n        }\n", "")], None),
-    ("M6", "repository load ignored", [("let count = if urgent { 0 } else { running_in_repo(tickets, machine, repo) };",
-                                        "let count = if urgent { 0 } else { 0 };")], None),
-    ("M7", "older copy's ticket one past its position limit",
+    ("M2", "priority tickets may take every slot", [("priority_running < machine - 1", "priority_running < machine")], None),
+    ("M3", "no turns at one slot", [("!(last_priority && aged_waiting)", "true")], None),
+    ("M4", "priority and aged tickets in one tier", [("        TIER_AGED\n    } else {\n        TIER_OTHER", "        TIER_PRIORITY\n    } else {\n        TIER_OTHER")], None),
+    ("M5", "per-repository order in the aged tier", [("    if level == TIER_AGED {\n        0\n    } else {", "    if false {\n        0\n    } else {")], None),
+    ("M6", "ties go to the later ticket", [("level == best_tier && count < best_load", "level == best_tier && count <= best_load")], None),
+    ("M7", "an exclusive ticket no longer stops the order",
+     [("        let ticket = &tickets[position];\n        if ticket.exclusive {\n            break;\n        }\n", "        let ticket = &tickets[position];\n")], None),
+    ("M8", "repository load ignored", [("        running_in_repo(tickets, machine, repo)\n    }\n}", "        0\n    }\n}")], None),
+    ("M9", "older copy's ticket one past its position limit",
      [("None => index < limit(machine, own.requested) && !exclusive_before(tickets, index),",
        "None => index <= limit(machine, own.requested) && !exclusive_before(tickets, index),")], None),
 ]
@@ -62,7 +59,7 @@ def main() -> int:
             continue
         copy = WORK / name
         shutil.rmtree(copy, ignore_errors=True)
-        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns("target", ".lake", "spool", ".git"))
+        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns("target", ".lake", "spool", ".git", "vendor"))
         source = copy / "src" / "decide.rs"
         text = source.read_text()
         for old, new in edits or []:
@@ -75,7 +72,7 @@ def main() -> int:
             continue
         shutil.copy(copy / "target/extract/Decide.lean", copy / "lean/HeavyQueue/Decide.lean")
         changed = (copy / "lean/HeavyQueue/Decide.lean").read_text() != (ROOT / "lean/HeavyQueue/Decide.lean").read_text()
-        code, log = run("lake build 2>&1", copy / "lean")
+        code, log = run("bash ../scripts/setup-lean.sh >/dev/null && lake build 2>&1", copy / "lean")
         (copy / "lean.log").write_text(log)
         proof = "proofs hold" if code == 0 else "proofs fail: " + ", ".join(failing_theorems(log, copy / "lean"))
         code, log = run("unset CARGO_TARGET_DIR; cargo build -q --release --bin decide-cases 2>&1 && "

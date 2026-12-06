@@ -21,13 +21,13 @@ set_option maxRecDepth 2048
 namespace heavy_queue
 
 /-- [heavy_queue::decide::TICKS_PER_SECOND]
-    Source: 'src/decide.rs', lines 8:0-8:42
+    Source: 'src/decide.rs', lines 10:0-10:42
     Visibility: public -/
 @[global_simps, irreducible]
 def decide.TICKS_PER_SECOND : Result Std.U64 := 1#u64 <<< 22#i32
 
 /-- [heavy_queue::decide::AGED_TICKS]
-    Source: 'src/decide.rs', lines 10:0-10:52
+    Source: 'src/decide.rs', lines 12:0-12:52
     Visibility: public -/
 @[global_simps, irreducible]
 def decide.AGED_TICKS : Result Std.U64 := do
@@ -35,7 +35,7 @@ def decide.AGED_TICKS : Result Std.U64 := do
   3600#u64 * i
 
 /-- [heavy_queue::decide::Ticket]
-    Source: 'src/decide.rs', lines 13:0-22:1
+    Source: 'src/decide.rs', lines 15:0-24:1
     Visibility: public -/
 structure decide.Ticket where
   exclusive : Bool
@@ -47,7 +47,7 @@ structure decide.Ticket where
   enqueued : Std.U64
 
 /-- [heavy_queue::decide::limit]:
-    Source: 'src/decide.rs', lines 25:0-36:1
+    Source: 'src/decide.rs', lines 27:0-38:1
     Visibility: public -/
 def decide.limit
   (machine : Std.Usize) (requested : Option Std.Usize) : Result Std.Usize := do
@@ -58,7 +58,7 @@ def decide.limit
                   else ok machine
 
 /-- [heavy_queue::decide::is_running]:
-    Source: 'src/decide.rs', lines 39:0-47:1
+    Source: 'src/decide.rs', lines 41:0-49:1
     Visibility: public -/
 def decide.is_running
   (ticket : decide.Ticket) (position : Std.Usize) (machine : Std.Usize) :
@@ -73,7 +73,7 @@ def decide.is_running
     | some _ => ok false
 
 /-- [heavy_queue::decide::running_count]: loop 0:
-    Source: 'src/decide.rs', lines 52:4-57:5
+    Source: 'src/decide.rs', lines 54:4-59:5
     Visibility: public -/
 @[rust_loop]
 def decide.running_count_loop
@@ -95,7 +95,7 @@ def decide.running_count_loop
 partial_fixpoint
 
 /-- [heavy_queue::decide::running_count]:
-    Source: 'src/decide.rs', lines 49:0-59:1
+    Source: 'src/decide.rs', lines 51:0-61:1
     Visibility: public -/
 @[reducible]
 def decide.running_count
@@ -105,7 +105,7 @@ def decide.running_count
   decide.running_count_loop tickets machine 0#usize 0#usize
 
 /-- [heavy_queue::decide::running_in_repo]: loop 0:
-    Source: 'src/decide.rs', lines 65:4-78:5
+    Source: 'src/decide.rs', lines 67:4-80:5
     Visibility: public -/
 @[rust_loop]
 def decide.running_in_repo_loop
@@ -133,7 +133,7 @@ def decide.running_in_repo_loop
 partial_fixpoint
 
 /-- [heavy_queue::decide::running_in_repo]:
-    Source: 'src/decide.rs', lines 62:0-80:1
+    Source: 'src/decide.rs', lines 64:0-82:1
     Visibility: public -/
 @[reducible]
 def decide.running_in_repo
@@ -143,7 +143,7 @@ def decide.running_in_repo
   decide.running_in_repo_loop tickets machine repo 0#usize 0#usize
 
 /-- [heavy_queue::decide::exclusive_before]: loop 0:
-    Source: 'src/decide.rs', lines 84:4-91:1
+    Source: 'src/decide.rs', lines 86:4-93:1
     Visibility: public -/
 @[rust_loop]
 def decide.exclusive_before_loop
@@ -162,42 +162,198 @@ def decide.exclusive_before_loop
 partial_fixpoint
 
 /-- [heavy_queue::decide::exclusive_before]:
-    Source: 'src/decide.rs', lines 82:0-91:1
+    Source: 'src/decide.rs', lines 84:0-93:1
     Visibility: public -/
 @[reducible]
 def decide.exclusive_before
   (tickets : Slice decide.Ticket) (index : Std.Usize) : Result Bool := do
   decide.exclusive_before_loop tickets index 0#usize
 
-/-- [heavy_queue::decide::is_urgent]:
-    Source: 'src/decide.rs', lines 94:0-105:1
+/-- [heavy_queue::decide::TIER_PRIORITY]
+    Source: 'src/decide.rs', lines 95:0-95:35
     Visibility: public -/
-def decide.is_urgent
+@[global_simps, irreducible] def decide.TIER_PRIORITY : Std.Usize := 0#usize
+
+/-- [heavy_queue::decide::TIER_AGED]
+    Source: 'src/decide.rs', lines 96:0-96:31
+    Visibility: public -/
+@[global_simps, irreducible] def decide.TIER_AGED : Std.Usize := 1#usize
+
+/-- [heavy_queue::decide::TIER_OTHER]
+    Source: 'src/decide.rs', lines 97:0-97:32
+    Visibility: public -/
+@[global_simps, irreducible] def decide.TIER_OTHER : Std.Usize := 2#usize
+
+/-- [heavy_queue::decide::is_aged]:
+    Source: 'src/decide.rs', lines 100:0-108:1
+    Visibility: public -/
+def decide.is_aged
   (ticket : decide.Ticket) (now : Option Std.U64) : Result Bool := do
+  if ticket.ages
+  then
+    match now with
+    | none => ok false
+    | some now1 =>
+      if now1 >= ticket.enqueued
+      then
+        let i ← now1 - ticket.enqueued
+        let i1 ← decide.AGED_TICKS
+        ok (i >= i1)
+      else ok false
+  else ok false
+
+/-- [heavy_queue::decide::tier]:
+    Source: 'src/decide.rs', lines 111:0-119:1
+    Visibility: public -/
+def decide.tier
+  (ticket : decide.Ticket) (now : Option Std.U64) : Result Std.Usize := do
   if ticket.priority
-  then ok true
+  then ok decide.TIER_PRIORITY
   else
-    if ticket.ages
-    then
-      match now with
-      | none => ok false
-      | some now1 =>
-        if now1 >= ticket.enqueued
-        then
-          let i ← now1 - ticket.enqueued
-          let i1 ← decide.AGED_TICKS
-          ok (i >= i1)
-        else ok false
-    else ok false
+    let b ← decide.is_aged ticket now
+    if b
+    then ok decide.TIER_AGED
+    else ok decide.TIER_OTHER
+
+/-- [heavy_queue::decide::priority_running]: loop 0:
+    Source: 'src/decide.rs', lines 125:4-131:5
+    Visibility: public -/
+@[rust_loop]
+def decide.priority_running_loop
+  (tickets : Slice decide.Ticket) (machine : Std.Usize) (count : Std.Usize)
+  (position : Std.Usize) :
+  Result Std.Usize
+  := do
+  let i := Slice.len tickets
+  if position < i
+  then
+    let ticket ← Slice.index_usize tickets position
+    let b ← decide.is_running ticket position machine
+    let count1 ←
+      if b
+      then if ticket.priority
+           then count + 1#usize
+           else ok count
+      else ok count
+    let position1 ← position + 1#usize
+    decide.priority_running_loop tickets machine count1 position1
+  else ok count
+partial_fixpoint
+
+/-- [heavy_queue::decide::priority_running]:
+    Source: 'src/decide.rs', lines 122:0-133:1
+    Visibility: public -/
+@[reducible]
+def decide.priority_running
+  (tickets : Slice decide.Ticket) (machine : Std.Usize) :
+  Result Std.Usize
+  := do
+  decide.priority_running_loop tickets machine 0#usize 0#usize
+
+/-- [heavy_queue::decide::has_room]:
+    Source: 'src/decide.rs', lines 137:0-145:1
+    Visibility: public -/
+def decide.has_room
+  (ticket : decide.Ticket) (machine : Std.Usize) (running : Std.Usize) :
+  Result Bool
+  := do
+  if ticket.started
+  then ok false
+  else
+    let i ← decide.limit machine ticket.requested
+    if running >= i
+    then ok false
+    else match ticket.repo with
+         | none => ok false
+         | some _ => ok true
+
+/-- [heavy_queue::decide::aged_waiting]: loop 0:
+    Source: 'src/decide.rs', lines 150:4-161:1
+    Visibility: public -/
+@[rust_loop]
+def decide.aged_waiting_loop
+  (tickets : Slice decide.Ticket) (machine : Std.Usize) (now : Option Std.U64)
+  (running : Std.Usize) (position : Std.Usize) :
+  Result Bool
+  := do
+  let i := Slice.len tickets
+  if position < i
+  then
+    let ticket ← Slice.index_usize tickets position
+    if ticket.exclusive
+    then ok false
+    else
+      let b ← decide.has_room ticket machine running
+      if b
+      then
+        let i1 ← decide.tier ticket now
+        if i1 = decide.TIER_AGED
+        then ok true
+        else
+          let position1 ← position + 1#usize
+          decide.aged_waiting_loop tickets machine now running position1
+      else
+        let position1 ← position + 1#usize
+        decide.aged_waiting_loop tickets machine now running position1
+  else ok false
+partial_fixpoint
+
+/-- [heavy_queue::decide::aged_waiting]:
+    Source: 'src/decide.rs', lines 148:0-161:1
+    Visibility: public -/
+@[reducible]
+def decide.aged_waiting
+  (tickets : Slice decide.Ticket) (machine : Std.Usize) (now : Option Std.U64)
+  (running : Std.Usize) :
+  Result Bool
+  := do
+  decide.aged_waiting_loop tickets machine now running 0#usize
+
+/-- [heavy_queue::decide::priority_allowed]:
+    Source: 'src/decide.rs', lines 166:0-172:1
+    Visibility: public -/
+def decide.priority_allowed
+  (machine : Std.Usize) (priority_running : Std.Usize) (last_priority : Bool)
+  (aged_waiting : Bool) :
+  Result Bool
+  := do
+  if machine >= 2#usize
+  then let i ← machine - 1#usize
+       ok (priority_running < i)
+  else
+    let aged_waiting1 ← if last_priority
+                          then ok aged_waiting
+                          else ok false
+    ok (¬ aged_waiting1)
+
+/-- [heavy_queue::decide::eligible]:
+    Source: 'src/decide.rs', lines 175:0-181:1
+    Visibility: public -/
+def decide.eligible (level : Std.Usize) (allowed : Bool) : Result Bool := do
+  if level = decide.TIER_PRIORITY
+  then ok allowed
+  else ok true
+
+/-- [heavy_queue::decide::load]:
+    Source: 'src/decide.rs', lines 185:0-191:1
+    Visibility: public -/
+def decide.load
+  (tickets : Slice decide.Ticket) (machine : Std.Usize) (level : Std.Usize)
+  (repo : Std.Usize) :
+  Result Std.Usize
+  := do
+  if level = decide.TIER_AGED
+  then ok 0#usize
+  else decide.running_in_repo tickets machine repo
 
 /-- [heavy_queue::decide::chosen]: loop 0:
-    Source: 'src/decide.rs', lines 114:4-144:5
+    Source: 'src/decide.rs', lines 200:4-226:5
     Visibility: public -/
 @[rust_loop]
 def decide.chosen_loop
   (tickets : Slice decide.Ticket) (machine : Std.Usize) (now : Option Std.U64)
-  (running : Std.Usize) (best : Option Std.Usize) (best_urgent : Bool)
-  (best_count : Std.Usize) (position : Std.Usize) :
+  (running : Std.Usize) (allowed : Bool) (best : Option Std.Usize)
+  (best_tier : Std.Usize) (best_load : Std.Usize) (position : Std.Usize) :
   Result (Option Std.Usize)
   := do
   let i := Slice.len tickets
@@ -207,59 +363,61 @@ def decide.chosen_loop
     if ticket.exclusive
     then ok best
     else
-      let (best1, best_urgent1, best_count1) ←
+      let (best1, best_tier1, best_load1) ←
         if ticket.started
-        then ok (best, best_urgent, best_count)
+        then ok (best, best_tier, best_load)
         else
           do
           let i1 ← decide.limit machine ticket.requested
           if running < i1
           then
             match ticket.repo with
-            | none => ok (best, best_urgent, best_count)
+            | none => ok (best, best_tier, best_load)
             | some repo =>
-              let urgent ← decide.is_urgent ticket now
-              let count ←
-                if urgent
-                then ok 0#usize
-                else decide.running_in_repo tickets machine repo
-              let better ←
-                match best with
-                | none => ok true
-                | some _ =>
-                  if urgent
-                  then ok (¬ best_urgent)
-                  else
-                    if best_urgent
-                    then ok false
-                    else ok (count < best_count)
-              if better
-              then ok (some position, urgent, count)
-              else ok (best, best_urgent, best_count)
-          else ok (best, best_urgent, best_count)
+              let level ← decide.tier ticket now
+              let b ← decide.eligible level allowed
+              if b
+              then
+                let count ← decide.load tickets machine level repo
+                let better ←
+                  match best with
+                  | none => ok true
+                  | some _ =>
+                    if level < best_tier
+                    then ok true
+                    else
+                      if level = best_tier
+                      then ok (count < best_load)
+                      else ok false
+                if better
+                then ok (some position, level, count)
+                else ok (best, best_tier, best_load)
+              else ok (best, best_tier, best_load)
+          else ok (best, best_tier, best_load)
       let position1 ← position + 1#usize
-      decide.chosen_loop tickets machine now running best1 best_urgent1
-        best_count1 position1
+      decide.chosen_loop tickets machine now running allowed best1 best_tier1
+        best_load1 position1
   else ok best
 partial_fixpoint
 
 /-- [heavy_queue::decide::chosen]:
-    Source: 'src/decide.rs', lines 109:0-146:1
+    Source: 'src/decide.rs', lines 195:0-228:1
     Visibility: public -/
 @[reducible]
 def decide.chosen
   (tickets : Slice decide.Ticket) (machine : Std.Usize) (now : Option Std.U64)
-  (running : Std.Usize) :
+  (running : Std.Usize) (allowed : Bool) :
   Result (Option Std.Usize)
   := do
-  decide.chosen_loop tickets machine now running none false 0#usize 0#usize
+  decide.chosen_loop tickets machine now running allowed none 0#usize 0#usize
+    0#usize
 
 /-- [heavy_queue::decide::may_start]:
-    Source: 'src/decide.rs', lines 149:0-167:1
+    Source: 'src/decide.rs', lines 232:0-252:1
     Visibility: public -/
 def decide.may_start
   (tickets : Slice decide.Ticket) (index : Std.Usize) (machine : Std.Usize)
-  (now : Option Std.U64) :
+  (now : Option Std.U64) (last_priority : Bool) :
   Result Bool
   := do
   let own ← Slice.index_usize tickets index
@@ -279,7 +437,11 @@ def decide.may_start
       if running >= i
       then ok false
       else
-        let o ← decide.chosen tickets machine now running
+        let waiting ← decide.aged_waiting tickets machine now running
+        let i1 ← decide.priority_running tickets machine
+        let allowed ←
+          decide.priority_allowed machine i1 last_priority waiting
+        let o ← decide.chosen tickets machine now running allowed
         match o with
         | none => ok false
         | some position => ok (position = index)

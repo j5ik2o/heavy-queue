@@ -66,7 +66,7 @@ fn a_pass_leaves_no_decider_ticket_chosen_and_starts_nothing_past_the_limit() {
         let before = live_tickets(&dir);
         let pass = Decider::default().pass(&queue).unwrap();
         let after = live_tickets(&dir);
-        let decided = decisions(&after, machine, now_seconds(), &HashSet::new());
+        let decided = decisions(&after, machine, now_seconds(), &HashSet::new(), heavy_queue::decider::last_priority(&queue));
         for (t, starts) in after.iter().zip(&decided) {
             assert!(!(t.decider && !t.started && *starts), "round {round}: {} left chosen without a marker", t.name);
         }

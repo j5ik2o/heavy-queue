@@ -52,20 +52,21 @@ pub fn tickets(records: &[Record]) -> Vec<decide::Ticket> {
         .collect()
 }
 
-/// `may_start` for every ticket of the queue.
-pub fn decide_all(records: &[Record], machine: i64, now: Option<f64>) -> Vec<bool> {
+/// `may_start` for every ticket of the queue; `last_priority` is the class of the last start.
+pub fn decide_all(records: &[Record], machine: i64, now: Option<f64>, last_priority: bool) -> Vec<bool> {
     let tickets = tickets(records);
     let now = now.map(ticks);
-    (0..tickets.len()).map(|index| decide::may_start(&tickets, index, slots(machine), now)).collect()
+    (0..tickets.len()).map(|index| decide::may_start(&tickets, index, slots(machine), now, last_priority)).collect()
 }
 
-/// One case per line: `machine now count` and then eight fields per ticket, `exclusive started
+/// One case per line: `machine now last_priority count` and then eight fields per ticket, `exclusive started
 /// repo requested priority ages enqueued skipped`. `-` is None, and a string is `x` and its UTF-8 in hex.
-pub fn parse_case(line: &str) -> Result<(Vec<Record>, i64, Option<f64>), String> {
+pub fn parse_case(line: &str) -> Result<(Vec<Record>, i64, Option<f64>, bool), String> {
     let mut fields = line.split_whitespace();
     let mut next = || fields.next().ok_or_else(|| format!("short line: {line}"));
     let machine = int(next()?)?;
     let now = optional(next()?, float)?;
+    let last_priority = flag(next()?)?;
     let count = usize::try_from(int(next()?)?).map_err(|e| e.to_string())?;
     let mut records = Vec::with_capacity(count);
     for _ in 0..count {
@@ -80,7 +81,7 @@ pub fn parse_case(line: &str) -> Result<(Vec<Record>, i64, Option<f64>), String>
             skipped: flag(next()?)?,
         });
     }
-    Ok((records, machine, now))
+    Ok((records, machine, now, last_priority))
 }
 
 fn optional<T>(raw: &str, parse: fn(&str) -> Result<T, String>) -> Result<Option<T>, String> {
@@ -127,8 +128,8 @@ mod tests {
 
     #[test]
     fn a_case_line_reads_back() {
-        let (records, machine, now) = parse_case("3 - 1 0 1 x6f2f61 -2 x 1 1796559621.5 0").unwrap();
-        assert_eq!((machine, now), (3, None));
+        let (records, machine, now, last) = parse_case("3 - 1 1 0 1 x6f2f61 -2 x 1 1796559621.5 0").unwrap();
+        assert_eq!((machine, now, last), (3, None, true));
         assert_eq!(records[0].repo.as_deref(), Some("o/a"));
         assert_eq!(records[0].priority.as_deref(), Some(""));
         assert_eq!(tickets(&records)[0].requested, Some(0));

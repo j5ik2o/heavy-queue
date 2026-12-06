@@ -18,6 +18,7 @@ INSTALLED = Path.home() / ".local/lib/heavy-queue/check_pr_queue_rules.py"
 sys.path.insert(0, str(ORACLE))
 
 import check_pr_queue_rules as rules  # noqa: E402
+import tiered_rule  # noqa: E402
 from check_pr_queue_test import mixed_queues  # noqa: E402
 
 REAL_NOW = 1_796_567_479.233888
@@ -66,8 +67,8 @@ def text(value: str | None) -> str:
     return "-" if value is None else "x" + value.encode().hex()
 
 
-def line(tickets, machine: int, now: float | None, skip: frozenset[str] = frozenset()) -> str:
-    fields = [str(machine), "-" if now is None else repr(now), str(len(tickets))]
+def line(tickets, machine: int, now: float | None, skip: frozenset[str] = frozenset(), last: bool = False) -> str:
+    fields = [str(machine), "-" if now is None else repr(now), str(int(last)), str(len(tickets))]
     for t in tickets:
         fields += [
             str(int(t.exclusive)), str(int(t.started)), text(t.repo),
@@ -76,32 +77,44 @@ def line(tickets, machine: int, now: float | None, skip: frozenset[str] = frozen
     return " ".join(fields)
 
 
+def plain(tickets, now) -> bool:
+    """No priority ticket and none that waited AGED_SECONDS: the tiered rule must answer as the pinned one."""
+    return not any(t.priority or tiered_rule.aged(t, now) for t in tickets)
+
+
 def main() -> int:
     pinned()
     binary, count = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 20000
-    cases = [("mixed_queues", (*c, frozenset())) for c in mixed_queues(rules, 3000, seed=1504)]
-    for seed in range(5):
-        cases += [(f"broad:{seed}", (*c, frozenset())) for c in broad_queues(count, seed)]
     chooser = random.Random(2289)
+    cases = [("mixed_queues", (*c, frozenset(), False)) for c in mixed_queues(rules, 3000, seed=1504)]
+    for seed in range(5):
+        cases += [(f"broad:{seed}", (*c, frozenset(), chooser.random() < 0.5)) for c in broad_queues(count, seed)]
     for seed in range(5, 7):
         cases += [
-            (f"skip:{seed}", (t, m, now, frozenset(x.name for x in t if chooser.random() < 0.3)))
+            (f"skip:{seed}", (t, m, now, frozenset(x.name for x in t if chooser.random() < 0.3), chooser.random() < 0.5))
             for t, m, now in broad_queues(count, seed)
         ]
-    expected = [
-        " ".join("1" if rules.may_start(t, i, m, now, skip) else "0" for i in range(len(t)))
-        for _, (t, m, now, skip) in cases
-    ]
-    feed = "\n".join(line(*case) for _, case in cases) + "\n"
+    # The tiered rule is the reference; on plain queues the pinned rule must agree with it too.
+    expected, unpinned = [], 0
+    for _, (t, m, now, skip, last) in cases:
+        answer = [tiered_rule.may_start(t, i, m, now, last, skip) for i in range(len(t))]
+        if plain(t, now):
+            pinned_answer = [rules.may_start(t, i, m, now, skip) for i in range(len(t))]
+            if pinned_answer != answer:
+                unpinned += 1
+        expected.append(" ".join("1" if a else "0" for a in answer))
+    feed = "\n".join(line(t, m, now, skip, last) for _, (t, m, now, skip, last) in cases) + "\n"
     got = subprocess.run([binary], input=feed, capture_output=True, text=True, check=True).stdout.splitlines()
     assert len(got) == len(cases), (len(got), len(cases))
     mismatches = [(name, case, e, g) for (name, case), e, g in zip(cases, expected, got) if e != g]
     starts = sum(e.count("1") for e in expected)
     indices = sum(len(case[0]) for _, case in cases)
+    plain_cases = sum(1 for _, (t, _, now, _, _) in cases if plain(t, now))
     print(f"cases {len(cases)} indices {indices} starts {starts} mismatches {len(mismatches)}")
+    print(f"plain cases {plain_cases}, where the tiered reference differs from the pinned rule: {unpinned}")
     for name, case, e, g in mismatches[:5]:
-        print(f"{name}: python {e} rust {g}\n  {line(*case)}")
-    return 1 if mismatches else 0
+        print(f"{name}: reference {e} rust {g}\n  {line(*case)}")
+    return 1 if mismatches or unpinned else 0
 
 
 if __name__ == "__main__":

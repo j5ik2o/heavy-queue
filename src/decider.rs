@@ -18,6 +18,9 @@ pub const START_LOCK: &str = ".start.lock";
 pub const DECIDER_LOCK: &str = ".decider.lock";
 /// Held for life by the resident decider (the LaunchAgent's), also while it waits for DECIDER_LOCK.
 pub const RESIDENT_LOCK: &str = ".decider.resident";
+/// Whether the decider's last start was a priority ticket ("1") or not ("0"); read and written
+/// under the start lock, so a restarted decider keeps the turns of `priority_allowed`.
+pub const LAST_PRIORITY: &str = ".decider.last-priority";
 pub const DEFAULT_SLOTS: usize = 3;
 pub const PASS_INTERVAL: Duration = Duration::from_millis(250);
 const PROCESS_INTERVAL: Duration = Duration::from_secs(5);
@@ -64,8 +67,18 @@ pub fn now_seconds() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+pub fn last_priority(queue: &Queue) -> bool {
+    std::fs::read_to_string(queue.dir.join(LAST_PRIORITY)).is_ok_and(|raw| raw.trim() == "1")
+}
+
+fn set_last_priority(queue: &Queue, priority: bool) -> std::io::Result<()> {
+    std::fs::write(queue.dir.join(LAST_PRIORITY), if priority { "1\n" } else { "0\n" })
+}
+
 /// `may_start` for every ticket, with the tickets in `skipped` never chosen.
-pub fn decisions(tickets: &[TicketFile], machine: usize, now: f64, skipped: &HashSet<String>) -> Vec<bool> {
+pub fn decisions(
+    tickets: &[TicketFile], machine: usize, now: f64, skipped: &HashSet<String>, last_priority: bool,
+) -> Vec<bool> {
     let records: Vec<Record> = tickets
         .iter()
         .map(|t| Record {
@@ -79,7 +92,7 @@ pub fn decisions(tickets: &[TicketFile], machine: usize, now: f64, skipped: &Has
             skipped: skipped.contains(&t.name),
         })
         .collect();
-    decide_all(&records, machine as i64, Some(now))
+    decide_all(&records, machine as i64, Some(now), last_priority)
 }
 
 /// The ticket the fair order chooses: at most one (`one_at_a_time`).
@@ -119,9 +132,10 @@ impl Decider {
         let mut granted = Vec::new();
         loop {
             let passed_over: HashSet<String> = self.skipped.iter().chain(self.taken_back.keys()).cloned().collect();
-            let decided = decisions(&tickets, machine, now_seconds(), &passed_over);
+            let decided = decisions(&tickets, machine, now_seconds(), &passed_over, last_priority(queue));
             if let Some(i) = (0..tickets.len()).find(|&i| decided[i] && tickets[i].decider && !tickets[i].started) {
                 tickets::grant(&queue.dir, &tickets[i].name)?;
+                set_last_priority(queue, tickets[i].priority.as_deref().is_some_and(|p| !p.is_empty()))?;
                 tickets[i].started = true;
                 granted.push(tickets[i].name.clone());
                 continue;
@@ -153,7 +167,7 @@ impl Decider {
     /// lock and only while its marker exists, so no command runs uncounted.
     fn take_back_unconfirmed(&mut self, dir: &Path, tickets: &mut [TicketFile]) -> std::io::Result<()> {
         let now = now_seconds();
-        for t in tickets.iter_mut().filter(|t| t.decider && t.started) {
+        for t in tickets.iter_mut().filter(|t| t.decider && t.confirms && t.started) {
             let path = dir.join(&t.name);
             let unconfirmed = !tickets::running_marker(&path).exists();
             if unconfirmed && t.began.is_some_and(|began| now - began >= START_UNCONFIRMED.as_secs_f64()) {
@@ -296,7 +310,7 @@ pub fn status(queue: &Queue) -> String {
     let table: BTreeMap<i64, Process> = processes::process_table();
     let starts = processes::command_starts(&table, now_seconds());
     let tickets = processes::with_running_owners(tickets, &starts);
-    let decided = decisions(&tickets, machine, now_seconds(), &HashSet::new());
+    let decided = decisions(&tickets, machine, now_seconds(), &HashSet::new(), last_priority(queue));
     let mut waiting = 0;
     for (i, t) in tickets.iter().enumerate() {
         let label = if t.started {
