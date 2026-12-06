@@ -155,6 +155,7 @@ M1a は答えが変わらない書き換えで、Python との食い違いも破
 ## 残り（項目2287 の時点）
 
 - 札のファイル・ロック・ps の入出力を Rust に移すか、判定役を1つにする案に進むか。どちらもオーナーと元帥の判断待ち。
+- 項目2289 で、正本を f46d01bee（規則のファイルの sha256 `4ac91c6f0bd7…`）に取り直した。`results/` の壊した規則の結果は、その前（295d5174f）の正本で取ったもの。
 - 正本の規則が変わったら、`oracle/` を取り直して sha256 を更新し、`parity.py`・`extract.sh`・`lake build`・`mutants.py` を流し直す。#1504 の担当が規則を変えたときの合図にもなる。
 
 
@@ -172,13 +173,20 @@ M1a は答えが変わらない書き換えで、Python との食い違いも破
 - 今の Python の試験 57 本を新しい待つ側と判定役に当て、36 本はそのまま通った。残りの 21 本のうち 20 本は Python の規則と札のモジュールの関数を直接呼ぶ試験、1本は今の入れ方のスクリプト（install_heavy_queue.sh）を呼ぶ試験で、規則は証明と突き合わせに、札と ps の処理は判定役の試験に移した（「確かめ」の表）。
 - 今夜の止まり方を、実際の古い写し（11ac39c49 と 16ea8ef87）を並べて再現した。Python の写しだけでは、3枠のうち2枠が空いたまま 20 秒誰も始まらない。判定役を置くと、10 秒で選ばれた古い写しの札を飛ばし、判定役の札が始まる。
 - 判定役を SIGKILL しても、列と走っている札は失われない。待つ側が新しい判定役を起こし、新しい判定役は走っている札を印から読み直して上限を守る。持ち主が死んだ札は消され、その枠は次の札に回る。
+- 入れ替えの前から待っている写し（f46d01bee と、fraktor-rs の main が走らせる 4e4f0ec2c）と新しい待つ側を、同じ列で 12 本走らせた。全部が終わり、走っている数は上限 2 を一度も超えなかった。判定役をわざと壊して全部始めさせると、同じ試験が上限超え（4本）を見つけた。
+- 判定役が必ず進めるのは、判定役を待つ札（新しい待つ側の札）だけ。自分で判定する古い写しの札は、その写しの規則で止まることがある。止まりの試験でも `older` は空き枠があるまま待ち続け、そのそばで判定役の札が進む。
+- fraktor-rs の札は、`scripts/check_pr.sh` がリポジトリの中の Python の写しを走らせる限り、自分で判定する札のまま来る。オーナーの狙い（版の混在の止まりを作りで無くす）を fraktor-rs で果たすには、`check_pr.sh` を `heavy-queue run` に向ける変更が前提になる。
+- launchd の上での動きは、エージェントを読み込むまで確かめられない。plist は `plutil -lint` を通しただけ。入れ替えの手順4で確かめる。
 - 入れ替えはしていない。手順・元に戻す手順・時刻の案は下にあり、中将の判断を待つ。
 
 ## 作り
 
 ### 判定役（`src/decider.rs`、`src/bin/heavy-queue-decider.rs`）
 
-- 列のディレクトリの `.decider.lock` に一生 flock を掛け、pid を書く。2つ目の判定役は lock が取れないのですぐに終わる（試験 `test_a_second_decider_exits_at_once`）。
+- 2つの動き方がある。常駐（`heavy-queue-decider run`、LaunchAgent が起こす）と、その場（`run --idle-exit 600`、待つ側が起こす）。
+- 判定する判定役は、列のディレクトリの `.decider.lock` に flock を掛け、pid を書く。
+- 常駐の判定役は `.decider.resident` に一生 flock を掛け、`.decider.lock` が空くまで待って取る。その場の判定役は、毎回の判定の後に `.decider.resident` が掛かっていれば終わる。常駐が起きれば 250 ms 以内にその場の判定役から引き継ぐ（試験 `test_the_resident_decider_takes_over_from_an_on_demand_one_while_tickets_wait`）。版を上げるときは、新しい実行ファイルの常駐を起こすだけで、待っている札はそのまま新しい判定役に移る。
+- 2つ目の常駐と、lock が取れないその場の判定役は、すぐに終わる（`test_a_second_resident_decider_exits_at_once`、`test_a_second_on_demand_decider_exits_at_once`）。
 - 250 ms ごとに1回の判定をする。列の `.start.lock`（今の Python の写しも判定に使う lock）を持ったまま、次の順で行う。
   1. #1475 の札を位置で判定する札として書き換える（`mark_positional` と同じ。持ち主の lock を残したまま同じ inode に書く）。
   2. 生きている札を読み、lock の取れる札（持ち主が死んだ札）とその印を消す。
@@ -193,14 +201,15 @@ M1a は答えが変わらない書き換えで、Python との食い違いも破
 
 - f46d01bee の入口から判定を消したもの。`run`・`status`・`--exclusive`・`--priority`、`HEAVY_QUEUE_DIR`・`FRAKTOR_CHECK_PR_QUEUE_DIR`・`HEAVY_QUEUE_SLOTS`・`FRAKTOR_CHECK_PR_SLOTS`・`HEAVY_QUEUE_CONFIG`・`HEAVY_QUEUE_HELD`、札の名前と中身、入れ子の実行、シグナルの受け渡し、終了コードは今と同じ。
 - 札に `"ages": true` と `"decider": true` を書き、札の lock を持ったまま、判定役が印を作るのを待つ。自分では判定しない。
-- 2秒ごとに `.decider.lock` を確かめ、判定役がいなければ起こす（`heavy-queue-decider run --idle-exit 600`、別のセッションで）。LaunchAgent が動いていればこれは起きない。
+- 2秒ごとに `.decider.lock` を確かめ、判定役がいなければその場の判定役を起こす（`heavy-queue-decider run --idle-exit 600`、列のディレクトリで、別のセッションで）。LaunchAgent が動いていればこれは起きない。起こせなければ一度だけ知らせ、待ち続ける。
+- 判定役の実行ファイルは、`HEAVY_QUEUE_DECIDER`、起動したリンクの隣（入れたときの `~/.local/bin`）、この Python ファイルの隣、`PATH` の順で探す（`test_install_and_rollback_switch_the_link_without_loading_an_agent` で、変数も `PATH` も無しに確かめた）。
 - すぐに始まった実行は何も出さない（今と同じ）。1秒待っても始まらなければ、今と同じ順番待ちの行を出す。
 - `status` は `heavy-queue-decider status` を呼ぶ。待つ側には判定の規則が無い。
 
 ### 今と変わる点
 
 - `HEAVY_QUEUE_CONFIG` は、待つ側ごとではなく判定役ごとの設定になる。LaunchAgent の判定役は既定の `~/.config/heavy-queue/slots` を読む。別の列のディレクトリ（試験など）では、待つ側が起こした判定役が待つ側の環境を受け継ぐ。
-- 判定役が動いていない間は、新しい待つ側は始まらない。待つ側は2秒以内に判定役を起こすので、止まるのは判定役の実行ファイルが無いときだけ。今の版（f46d01bee）の Python の待ちも、判定役の札を「次に始まる札」と見たときは判定役を待つ。f46d01bee には 120 秒で飛ばす決まりがあるので、そこで止まり続けはしない。
+- 判定役が動いていない間は、新しい待つ側は始まらない。待つ側は2秒以内にその場の判定役を起こすので、止まるのは判定役の実行ファイルが見つからないときだけ。今の版（f46d01bee）の Python の待ちも、判定役の札を「次に始まる札」と見たときは判定役を待つ。f46d01bee には 120 秒で飛ばす決まりがあるので、そこで止まり続けはしない。
 - 待ち始めてから始まるまでに、判定の間隔（250 ms）と待つ側の確かめの間隔（100 ms）がかかる。
 
 ## STALL の扱い（f46d01bee の「2分始まらない札を飛ばす」）
@@ -219,7 +228,7 @@ M1a は答えが変わらない書き換えで、Python との食い違いも破
 |---|---|
 | `parity/parity.py`（f46d01bee の規則と、skip の列を含めて） | 143,000 本、781,989 か所で食い違い 0 |
 | `tests/pass_property.rs`（1回の判定、乱数の列 400 個） | 判定役の札が選ばれたまま残らない、上限を超えない |
-| `tests/test_decider.py`（実際のプロセス、12 本） | 全部通る |
+| `tests/test_decider.py`（実際のプロセス、15 本） | 全部通る |
 | `scripts/compat.sh`（今の Python の試験 57 本を新しい待つ側と判定役に当てる） | 36 本が通る。20 本は Python の規則と札のモジュールを読み込む試験、1本は今の入れ方のスクリプトを呼ぶ試験（下） |
 | `cargo test`（JSON・札・ps の読み方） | 全部通る |
 
@@ -229,7 +238,8 @@ M1a は答えが変わらない書き換えで、Python との食い違いも破
 - `test_tonights_stall_clears_when_the_decider_judges`。同じ列で、`older` だけが古い写し、ほかは新しい待つ側。判定役は 10 秒後に `older` を飛ばし、`current` が始まる。r0 と `current` が終わると `low` が始まる。
 - `test_a_restarted_decider_keeps_the_running_and_waiting_tickets`。判定役を SIGKILL すると、待つ側が新しい判定役を起こす。走っている札は印から読まれ、上限1の間は次の札が始まらない。終われば始まる。
 - `test_a_ticket_of_a_killed_owner_is_dropped_and_its_slot_reused`。走っている札の持ち主を SIGKILL すると、札と印が消え、次の札が始まる。
-- `test_a_second_decider_exits_at_once`、`test_a_new_ticket_ages_and_waits_for_the_decider`、`test_status_names_the_decider_and_the_tickets`、`test_install_and_rollback_switch_the_link_without_loading_an_agent`。
+- `test_new_runs_and_the_copies_waiting_at_cutover_all_finish_within_the_limit`。上限 2 で、新しい待つ側・f46d01bee・4e4f0ec2c の写しを 12 本並べる。全部が終わり、走っている数は上限を超えない。負の対照として、判定役を「判定せずに全部始める」に書き換えると、この試験は上限超え（4本）で落ちた（書き換えは戻した）。
+- `test_the_resident_decider_takes_over_from_an_on_demand_one_while_tickets_wait`、`test_a_second_resident_decider_exits_at_once`、`test_a_second_on_demand_decider_exits_at_once`、`test_a_new_ticket_ages_and_waits_for_the_decider`、`test_status_names_the_decider_and_the_tickets`、`test_install_and_rollback_switch_the_link_without_loading_an_agent`。
 - 今の Python の試験から移したもの（札のファイルの扱い）：`test_positional_tickets_are_rewritten_in_place_under_their_owner_lock`、`test_the_mixed_copy_deadlock_of_1858_clears_once_positional_tickets_are_marked`、`test_a_marked_positional_ticket_keeps_the_limit_its_owner_waits_by`、`test_status_shows_when_a_running_ticket_began_apart_from_when_it_queued`。
 
 今の Python の試験のうち通らない 21 本の行き先。
@@ -255,8 +265,13 @@ Quint や Veil でのやりとりのモデルは書いていない（任意の�
 
 ### 入れ替え
 
-3. `bash scripts/install.sh`。判定役を `~/.local/bin/heavy-queue-decider` に、待つ側を `~/.local/lib/heavy-queue/heavy_queue.py` に置く。`~/.local/bin/heavy-queue` をそのリンクに付け替え、`~/Library/LaunchAgents/local.heavy-queue.decider.plist` を置いて `launchctl bootstrap` する。今の Python のモジュールは消さない。
-4. 確かめる。`launchctl print gui/$(id -u)/local.heavy-queue.decider` で state が running か。`heavy-queue status` の2行目が「判定役: pid …」か。`heavy-queue run -- true` がすぐ 0 で終わるか。
+3. `bash scripts/install.sh`。判定役を `~/.local/bin/heavy-queue-decider` に、待つ側を `~/.local/lib/heavy-queue/heavy_queue.py` に置く。`~/Library/LaunchAgents/local.heavy-queue.decider.plist` を置いて `launchctl bootstrap` し、常駐の判定役が起きてから `~/.local/bin/heavy-queue` を待つ側に付け替える。今の Python のモジュールは消さない。版を上げるときも同じ手順で、新しい常駐が前の判定役から引き継ぐ。
+4. launchd の上での動きを確かめる（ここまでは試験していない）。
+   - `launchctl print gui/$(id -u)/local.heavy-queue.decider` で state が running か。
+   - `heavy-queue status` の2行目の pid が、`launchctl print` の pid と同じか（その場の判定役から引き継いだか）。
+   - `heavy-queue run -- true` がすぐ 0 で終わるか。
+   - `kill <常駐の pid>` の後、launchd が5秒ほどで起こし直し、status の pid が新しい常駐の pid になるか。
+   - `~/Library/Logs/heavy-queue-decider.log` にエラーが無いか。
 5. 10 分ほど `heavy-queue status` を見る。入れ替えの前から待っている Python の待ちは、今と同じ規則で自分を判定し続ける。判定役はそれらの札に印を作らない。新しい札と古い札がどちらも進むことを確かめる。
 
 列が空くのを待つ必要は無い。待っているプロセスは起動したときのコードのまま動き、判定役と同じ `.start.lock` の中で、同じ規則（f46d01bee）で自分を判定する。古い版の写しの札は、10 秒始まらなければ判定役が飛ばす。
@@ -289,6 +304,15 @@ Quint や Veil でのやりとりのモデルは書いていない（任意の�
 5. 判定役に、自分で判定する写しと同じ入力を渡す。→ `mark_positional` と `with_running_owners` を移した。
 6. 待つ側は Python のままにし、今の試験 57 本を互換の目安にする。→ そうした（`scripts/compat.sh`）。
 7. 混ざった版の試験は、実際の古い写しで行い、負の対照を付ける。LaunchAgent は読み込まず、plist は `plutil -lint` で確かめる。→ そうした（`tests/historical/`、負の対照の試験）。
+
+実装の後、送る前にもう一度相談した。指摘と直したところは次のとおり。
+
+- その場の判定役が lock を取ったままだと、常駐の判定役が5秒ごとに起きては終わり、版を上げても古い実行ファイルが判定し続ける。→ 常駐が `.decider.resident` を持って lock を待ち、その場の判定役が譲る形にした。`install.sh` は常駐を起こしてからリンクを付け替える。引き継ぎの試験を足した。
+- 入れた待つ側が、判定役の実行ファイルを `PATH` でしか見つけられなかった。→ 起動したリンクの隣も探すようにし、変数も `PATH` も無しで試した。起こせないときの例外も捕まえた。
+- 入れ替えの時に待っている写しとの共存を、実プロセスで試していなかった。→ f46d01bee と 4e4f0ec2c を交ぜた試験と、その負の対照を足した。
+- 報告が言い過ぎていた。→ 判定役が進めるのは自分の札だけ、fraktor-rs の変更が前提、launchd は未確認、を「結論」に書いた。
+- plist の `ProcessType` `Background` は、負荷の高いときに判定を遅らせうる。→ 外した。
+- その場の判定役を待つ側の作業場所で起こしていた。→ 列のディレクトリで起こすようにした。持ち主が消えた直後の札に印を作ると印が残る。→ 毎回の判定で、札の無い印を消すようにした。
 
 途中の判断。f46d01bee の STALL の規則は、証明した関数には入れず、入口で上限 0 として渡した（上の「STALL の扱い」）。試験の後片付けで、SIGKILL した持ち主のコマンドが残る不具合が試験側にあった。今の作りの仕様（持ち主が死んでもコマンドは続く）どおりの動きなので、試験で終わらせるように直した。
 
