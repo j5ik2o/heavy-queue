@@ -66,15 +66,15 @@ def aged (now : Option U64) (t : Ticket) : Bool :=
 def tierOf (now : Option U64) (t : Ticket) : Nat :=
   if t.priority then 0 else if aged now t then 1 else 2
 
-/-- How many tickets at positions `p` and after are running priority tickets. -/
-def priorityFrom (machine : Usize) (ts : List Ticket) (p : Nat) : Nat :=
+/-- How many tickets at positions `p` and after run and are not priority tickets. -/
+def othersFrom (machine : Usize) (ts : List Ticket) (p : Nat) : Nat :=
   if h : p < ts.length then
-    (if isRunning machine p ts[p] && ts[p].priority then 1 else 0) + priorityFrom machine ts (p + 1)
+    (if isRunning machine p ts[p] && !ts[p].priority then 1 else 0) + othersFrom machine ts (p + 1)
   else 0
 termination_by ts.length - p
 
-/-- How many running tickets are priority tickets. -/
-def priorityRunning (machine : Usize) (ts : List Ticket) : Nat := priorityFrom machine ts 0
+/-- How many running tickets are not priority tickets. -/
+def othersRunning (machine : Usize) (ts : List Ticket) : Nat := othersFrom machine ts 0
 
 /-- The running tickets of `t`'s repository. -/
 def repoLoad (machine : Usize) (ts : List Ticket) (t : Ticket) : Nat :=
@@ -93,16 +93,21 @@ def hasRoom (machine : Usize) (ts : List Ticket) (run : Nat) (k : Nat) : Prop :=
   k < ts.length ∧ ts[k]!.started = false ∧ ts[k]!.repo.isSome ∧
   (∀ q ≤ k, ts[q]!.exclusive = false) ∧ run < lim machine ts[k]!
 
-/-- A ticket that waited AGED waits with room. -/
-def agedWaiting (machine : Usize) (now : Option U64) (ts : List Ticket) (run : Nat) : Prop :=
-  ∃ k, hasRoom machine ts run k ∧ tierOf now ts[k]! = 1
+/-- The tiers `waiting` looks for: the tier of tickets that waited AGED, or every tier but priority. -/
+def sought (agedOnly : Bool) (level : Nat) : Prop :=
+  if agedOnly then level = 1 else level ≠ 0
 
-/-- Priority tickets may take a slot: fewer than `machine - 1` of them run (so one slot stays for
-the other tiers), and with one slot, not right after a priority start (`last`) while a ticket
-that waited AGED waits. -/
+/-- A sought ticket waits with room. -/
+def waitingFor (machine : Usize) (now : Option U64) (ts : List Ticket) (run : Nat) (agedOnly : Bool) : Prop :=
+  ∃ k, hasRoom machine ts run k ∧ sought agedOnly (tierOf now ts[k]!)
+
+/-- Priority tickets may take a slot. With two slots or more: no other ticket waits, or one of
+them already runs, or a slot stays free after the priority ticket. With one slot: not right after
+a priority start (`last`) while a ticket that waited AGED waits. -/
 def prioAllowed (machine : Usize) (now : Option U64) (ts : List Ticket) (run : Nat) (last : Bool) : Prop :=
-  if 2 ≤ machine.val then priorityRunning machine ts + 1 < machine.val
-  else ¬ (last = true ∧ agedWaiting machine now ts run)
+  if 2 ≤ machine.val then
+    ¬ waitingFor machine now ts run false ∨ 0 < othersRunning machine ts ∨ run + 1 < machine.val
+  else ¬ (last = true ∧ waitingFor machine now ts run true)
 
 /-- Ticket `k` may be chosen: it has room, and when it is a priority ticket, priority tickets may
 take a slot (`al`). -/

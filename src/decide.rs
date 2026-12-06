@@ -118,20 +118,6 @@ pub fn tier(ticket: &Ticket, now: Option<u64>) -> usize {
     }
 }
 
-/// How many running tickets are priority tickets.
-pub fn priority_running(tickets: &[Ticket], machine: usize) -> usize {
-    let mut count = 0;
-    let mut position = 0;
-    while position < tickets.len() {
-        let ticket = &tickets[position];
-        if is_running(ticket, position, machine) && ticket.priority {
-            count += 1;
-        }
-        position += 1;
-    }
-    count
-}
-
 /// A ticket the order may choose, before the priority cap: it waits, writes a repository, and
 /// its own limit leaves room. The caller stops at the first exclusive ticket.
 pub fn has_room(ticket: &Ticket, machine: usize, running: usize) -> bool {
@@ -144,15 +130,38 @@ pub fn has_room(ticket: &Ticket, machine: usize, running: usize) -> bool {
     }
 }
 
-/// Whether a ticket that waited AGED_TICKS waits with room, ahead of the first exclusive ticket.
-pub fn aged_waiting(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usize) -> bool {
+/// How many running tickets are not priority tickets.
+pub fn others_running(tickets: &[Ticket], machine: usize) -> usize {
+    let mut count = 0;
+    let mut position = 0;
+    while position < tickets.len() {
+        let ticket = &tickets[position];
+        if is_running(ticket, position, machine) && !ticket.priority {
+            count += 1;
+        }
+        position += 1;
+    }
+    count
+}
+
+/// The tickets `waiting` looks for: those that waited AGED_TICKS, or all that are not priority tickets.
+pub fn sought(level: usize, aged_only: bool) -> bool {
+    if aged_only {
+        level == TIER_AGED
+    } else {
+        level != TIER_PRIORITY
+    }
+}
+
+/// Whether a sought ticket waits with room, ahead of the first exclusive ticket.
+pub fn waiting(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usize, aged_only: bool) -> bool {
     let mut position = 0;
     while position < tickets.len() {
         let ticket = &tickets[position];
         if ticket.exclusive {
             return false;
         }
-        if has_room(ticket, machine, running) && tier(ticket, now) == TIER_AGED {
+        if has_room(ticket, machine, running) && sought(tier(ticket, now), aged_only) {
             return true;
         }
         position += 1;
@@ -160,12 +169,17 @@ pub fn aged_waiting(tickets: &[Ticket], machine: usize, now: Option<u64>, runnin
     false
 }
 
-/// Whether a priority ticket may take a slot. At most `machine - 1` priority tickets run, so one
-/// slot is left for the other tiers. With one slot, a priority ticket does not start right after
-/// a priority start while a ticket that waited AGED_TICKS waits: the two take turns.
-pub fn priority_allowed(machine: usize, priority_running: usize, last_priority: bool, aged_waiting: bool) -> bool {
+/// Whether a priority ticket may take a slot. With two slots or more, the last free slot is kept
+/// for a ticket that is not a priority ticket only while such a ticket waits and none of them
+/// runs, so at least one of them can run; otherwise priority tickets may use every slot. With
+/// one slot, a priority ticket does not start right after a priority start while a ticket that
+/// waited AGED_TICKS waits: the two take turns.
+pub fn priority_allowed(
+    machine: usize, running: usize, others_running: usize, last_priority: bool, others_waiting: bool,
+    aged_waiting: bool,
+) -> bool {
     if machine >= 2 {
-        priority_running < machine - 1
+        !others_waiting || others_running > 0 || running + 1 < machine
     } else {
         !(last_priority && aged_waiting)
     }
@@ -241,8 +255,10 @@ pub fn may_start(tickets: &[Ticket], index: usize, machine: usize, now: Option<u
             if running >= limit(machine, own.requested) {
                 return false;
             }
-            let waiting = aged_waiting(tickets, machine, now, running);
-            let allowed = priority_allowed(machine, priority_running(tickets, machine), last_priority, waiting);
+            let others = waiting(tickets, machine, now, running, false);
+            let aged = waiting(tickets, machine, now, running, true);
+            let allowed =
+                priority_allowed(machine, running, others_running(tickets, machine), last_priority, others, aged);
             match chosen(tickets, machine, now, running, allowed) {
                 Some(position) => position == index,
                 None => false,

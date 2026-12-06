@@ -253,56 +253,57 @@ theorem exclusive_before_spec (tickets : Slice Ticket) (index : Usize) (hi : ind
 
 /-! ## Priority tickets running, and tickets that waited AGED with room -/
 
-theorem priorityFrom_at (machine : Usize) (ts : List Ticket) (p : Nat) (h : p < ts.length) :
-    priorityFrom machine ts p =
-      (if isRunning machine p ts[p] && ts[p].priority then 1 else 0) + priorityFrom machine ts (p + 1) := by
-  rw [priorityFrom]
+theorem othersFrom_at (machine : Usize) (ts : List Ticket) (p : Nat) (h : p < ts.length) :
+    othersFrom machine ts p =
+      (if isRunning machine p ts[p] && !ts[p].priority then 1 else 0) + othersFrom machine ts (p + 1) := by
+  rw [othersFrom]
   simp [h]
 
-theorem priorityFrom_end (machine : Usize) (ts : List Ticket) (p : Nat) (h : ts.length ≤ p) :
-    priorityFrom machine ts p = 0 := by
-  rw [priorityFrom]
+theorem othersFrom_end (machine : Usize) (ts : List Ticket) (p : Nat) (h : ts.length ≤ p) :
+    othersFrom machine ts p = 0 := by
+  rw [othersFrom]
   simp only [show ¬ p < ts.length by scalar_tac, ↓reduceDIte]
 
-/- `priority_running_loop`: as `running_count_loop`, counting only running priority tickets. -/
-theorem priority_running_loop_spec (tickets : Slice Ticket) (machine count position : Usize)
+/- `others_running_loop`: as `running_count_loop`, counting only running tickets that are not
+priority tickets. -/
+theorem others_running_loop_spec (tickets : Slice Ticket) (machine count position : Usize)
     (hp : position.val ≤ tickets.length) (hc : count.val ≤ position.val) :
-    decide.priority_running_loop tickets machine count position
-      ⦃ r => r.val = count.val + priorityFrom machine tickets.val position.val ⦄ := by
-  unfold decide.priority_running_loop
+    decide.others_running_loop tickets machine count position
+      ⦃ r => r.val = count.val + othersFrom machine tickets.val position.val ⦄ := by
+  unfold decide.others_running_loop
   dsimp only
   split
   · have hql : position.val < tickets.length := by scalar_tac
-    have hrun := priorityFrom_at machine tickets.val position.val hql
+    have hrun := othersFrom_at machine tickets.val position.val hql
     step with Slice.index_usize_spec as ⟨t, ht⟩
     step with is_running_spec as ⟨b, hb⟩
     rw [← ht, ← hb] at hrun
-    have hstep : (if b = true then (if t.priority = true then count + 1#usize else ok count) else ok count)
-        ⦃ c => c.val = count.val + (if b && t.priority then 1 else 0) ⦄ := by
+    have hstep : (if b = true then (if t.priority = true then ok count else count + 1#usize) else ok count)
+        ⦃ c => c.val = count.val + (if b && !t.priority then 1 else 0) ⦄ := by
       split
       · rename_i hbt
         split
         · rename_i hpt
-          step*
-        · rename_i hpt
           simp [hbt, hpt]
+        · rename_i hpt
+          step*
       · rename_i hbf
         simp only [Bool.not_eq_true] at hbf
         simp [hbf]
     step with hstep as ⟨count1, hcount1⟩
-    have hm : (if (b && t.priority) = true then 1 else 0) ≤ 1 := by split <;> simp
-    generalize (if (b && t.priority) = true then 1 else 0) = m at hrun hcount1 hm
+    have hm : (if (b && !t.priority) = true then 1 else 0) ≤ 1 := by split <;> simp
+    generalize (if (b && !t.priority) = true then 1 else 0) = m at hrun hcount1 hm
     step*
-  · rw [priorityFrom_end _ _ _ (by scalar_tac)]
+  · rw [othersFrom_end _ _ _ (by scalar_tac)]
     simp
 termination_by tickets.length - position.val
 decreasing_by all_goals scalar_tac
 
 @[step]
-theorem priority_running_spec (tickets : Slice Ticket) (machine : Usize) :
-    decide.priority_running tickets machine ⦃ r => r.val = priorityRunning machine tickets.val ⦄ := by
-  unfold decide.priority_running priorityRunning
-  refine WP.spec_mono (priority_running_loop_spec tickets machine 0#usize 0#usize (by simp) (by simp)) ?_
+theorem others_running_spec (tickets : Slice Ticket) (machine : Usize) :
+    decide.others_running tickets machine ⦃ r => r.val = othersRunning machine tickets.val ⦄ := by
+  unfold decide.others_running othersRunning
+  refine WP.spec_mono (others_running_loop_spec tickets machine 0#usize 0#usize (by simp) (by simp)) ?_
   intro r hr
   simpa using hr
 
@@ -347,16 +348,39 @@ theorem hasRoom_before_exclusive {machine : Usize} {ts : List Ticket} {run k q :
     rw [this] at hx
     exact absurd hx Bool.false_ne_true
 
-/- `aged_waiting_loop`: it answers true at the first ticket with room that waited AGED, and false at
-an exclusive ticket or the end. With none such before `position`, true means one exists. -/
-theorem aged_waiting_loop_spec (tickets : Slice Ticket) (machine : Usize) (now : Option U64)
-    (running position : Usize) (hp : position.val ≤ tickets.length)
+-- `sought`: the tier of tickets that waited AGED, or every tier but priority.
+@[step]
+theorem sought_spec (lv : Usize) (agedOnly : Bool) :
+    decide.sought lv agedOnly ⦃ b => b = true ↔ sought agedOnly lv.val ⦄ := by
+  unfold decide.sought sought
+  have h0 := tier_priority_val
+  have h1 := tier_aged_val
+  cases agedOnly
+  · simp only [Bool.false_eq_true, ite_false, WP.spec_ok, bne_iff_ne, ne_eq]
+    constructor
+    · intro h h'
+      apply h
+      scalar_tac
+    · intro h h'
+      apply h
+      rw [h', h0]
+  · simp only [ite_true, WP.spec_ok, decide_eq_true_eq]
+    constructor
+    · intro h
+      rw [h, h1]
+    · intro h
+      scalar_tac
+
+/- `waiting_loop`: it answers true at the first sought ticket with room, and false at an exclusive
+ticket or the end. With none such before `position`, true means one exists. -/
+theorem waiting_loop_spec (tickets : Slice Ticket) (machine : Usize) (now : Option U64)
+    (running : Usize) (agedOnly : Bool) (position : Usize) (hp : position.val ≤ tickets.length)
     (hno : ∀ q < position.val, tickets.val[q]!.exclusive = false)
     (hnone : ∀ q < position.val,
-      ¬ (hasRoom machine tickets.val running.val q ∧ tierOf now tickets.val[q]! = 1)) :
-    decide.aged_waiting_loop tickets machine now running position
-      ⦃ b => b = true ↔ agedWaiting machine now tickets.val running.val ⦄ := by
-  unfold decide.aged_waiting_loop
+      ¬ (hasRoom machine tickets.val running.val q ∧ sought agedOnly (tierOf now tickets.val[q]!))) :
+    decide.waiting_loop tickets machine now running agedOnly position
+      ⦃ b => b = true ↔ waitingFor machine now tickets.val running.val agedOnly ⦄ := by
+  unfold decide.waiting_loop
   dsimp only
   split
   · have hql : position.val < tickets.length := by scalar_tac
@@ -377,14 +401,16 @@ theorem aged_waiting_loop_spec (tickets : Slice Ticket) (machine : Usize) (now :
       split
       · rename_i hbt
         step with tier_spec as ⟨lv, hlv⟩
+        step with sought_spec as ⟨so, hso⟩
         split
         · rename_i heq
           simp only [WP.spec_ok, true_iff]
           refine ⟨position.val, hroom.mpr (hb.mp hbt), ?_⟩
-          rw [hget, ← hlv, heq, tier_aged_val]
+          rw [hget, ← hlv]
+          exact hso.mp heq
         · rename_i hne
           have hnone' : ∀ q < position.val + 1,
-              ¬ (hasRoom machine tickets.val running.val q ∧ tierOf now tickets.val[q]! = 1) := by
+              ¬ (hasRoom machine tickets.val running.val q ∧ sought agedOnly (tierOf now tickets.val[q]!)) := by
             intro q hq
             rcases Nat.lt_or_ge q position.val with h | h
             · exact hnone q h
@@ -392,15 +418,14 @@ theorem aged_waiting_loop_spec (tickets : Slice Ticket) (machine : Usize) (now :
               subst this
               rintro ⟨_, htq⟩
               apply hne
-              have := tier_aged_val
               rw [hget, ← hlv] at htq
-              scalar_tac
+              exact hso.mpr htq
           step*
           intro q hq
           exact hnone' q (by scalar_tac)
       · rename_i hbf
         have hnone' : ∀ q < position.val + 1,
-            ¬ (hasRoom machine tickets.val running.val q ∧ tierOf now tickets.val[q]! = 1) := by
+            ¬ (hasRoom machine tickets.val running.val q ∧ sought agedOnly (tierOf now tickets.val[q]!)) := by
           intro q hq
           rcases Nat.lt_or_ge q position.val with h | h
           · exact hnone q h
@@ -418,22 +443,36 @@ termination_by tickets.length - position.val
 decreasing_by all_goals scalar_tac
 
 @[step]
-theorem aged_waiting_spec (tickets : Slice Ticket) (machine : Usize) (now : Option U64) (running : Usize) :
-    decide.aged_waiting tickets machine now running
-      ⦃ b => b = true ↔ agedWaiting machine now tickets.val running.val ⦄ := by
-  unfold decide.aged_waiting
-  exact aged_waiting_loop_spec tickets machine now running 0#usize (by simp) (by simp) (by simp)
+theorem waiting_spec (tickets : Slice Ticket) (machine : Usize) (now : Option U64) (running : Usize)
+    (agedOnly : Bool) :
+    decide.waiting tickets machine now running agedOnly
+      ⦃ b => b = true ↔ waitingFor machine now tickets.val running.val agedOnly ⦄ := by
+  unfold decide.waiting
+  exact waiting_loop_spec tickets machine now running agedOnly 0#usize (by simp) (by simp) (by simp)
 
--- `priority_allowed`: under `machine - 1` running priority tickets, or with one slot, turns.
+-- `priority_allowed`: with two slots or more, unless another ticket waits with none of them running
+-- and only one slot is left; with one slot, turns with tickets that waited AGED.
 @[step]
-theorem priority_allowed_spec (machine pr : Usize) (last aw : Bool) :
-    decide.priority_allowed machine pr last aw
-      ⦃ b => b = true ↔ (if 2 ≤ machine.val then pr.val + 1 < machine.val else ¬ (last = true ∧ aw = true)) ⦄ := by
+theorem priority_allowed_spec (machine running others : Usize) (last ow aw : Bool)
+    (hr : running.val + 1 ≤ Usize.max) :
+    decide.priority_allowed machine running others last ow aw
+      ⦃ b => b = true ↔ (if 2 ≤ machine.val then ¬ (ow = true) ∨ 0 < others.val ∨ running.val + 1 < machine.val
+        else ¬ (last = true ∧ aw = true)) ⦄ := by
   unfold decide.priority_allowed
   split
   · rename_i hm
     have h2 : 2 ≤ machine.val := by scalar_tac
-    step*
+    simp only [h2, ite_true]
+    cases ow
+    · simp
+    · simp only [ite_true, not_true_eq_false, false_or]
+      split
+      · rename_i ho
+        simp only [WP.spec_ok, true_iff]
+        left
+        scalar_tac
+      · rename_i ho
+        step*
   · rename_i hm
     have h2 : ¬ 2 ≤ machine.val := by scalar_tac
     cases last <;> cases aw <;> simp [h2]
@@ -764,8 +803,8 @@ theorem candidate_congr {machine : Usize} {now : Option U64} {ts : List Ticket} 
 /- Informal proof. An exclusive ticket answers `index = 0`. An older copy's ticket answers by
 its position and the exclusive tickets ahead. Any other ticket answers false when its own limit is
 full, which `starts` also says since a candidate needs room; otherwise the code computes whether
-priority tickets may take a slot (`priority_allowed`, from `priority_running` and
-`aged_waiting`), and whether `chosen` returns this ticket; `chosen` returns the least candidate,
+priority tickets may take a slot (`priority_allowed`, from `others_running` and `waiting`),
+and whether `chosen` returns this ticket; `chosen` returns the least candidate,
 and two least candidates are the same ticket. -/
 theorem may_start_spec (tickets : Slice Ticket) (index machine : Usize) (now : Option U64) (last : Bool)
     (hi : index.val < tickets.length) :
@@ -846,17 +885,22 @@ theorem may_start_spec (tickets : Slice Ticket) (index machine : Usize) (now : O
         rw [← hl] at hroom
         scalar_tac
       · rename_i hlt
-        step with aged_waiting_spec as ⟨w, hw⟩
-        step with priority_running_spec as ⟨pr, hpr⟩
+        step with waiting_spec as ⟨ow, how⟩
+        step with waiting_spec as ⟨aw, haw⟩
+        step with others_running_spec as ⟨orun, horun⟩
+        have hlm : l.val ≤ machine.val := by
+          rw [hl]
+          unfold limOf
+          split <;> scalar_tac
         step with priority_allowed_spec as ⟨al, hal⟩
         -- The code's `allowed` is `prioAllowed`.
         have hal' : (al = true) ↔ prioAllowed machine now tickets.val (running machine tickets.val) last := by
           rw [hal]
           unfold prioAllowed
-          rw [← hrun, ← hpr]
+          rw [← hrun, ← horun]
           split
-          · rfl
-          · rw [hw]
+          · rw [how]
+          · rw [haw]
         step with chosen_spec as ⟨o, ho⟩
         rw [hrun] at ho
         cases o with

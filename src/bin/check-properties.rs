@@ -27,8 +27,8 @@ fn running(ts: &[Ticket], machine: usize) -> usize {
     (0..ts.len()).filter(|&p| running_at(ts, machine, p)).count()
 }
 
-fn priority_running(ts: &[Ticket], machine: usize) -> usize {
-    (0..ts.len()).filter(|&p| running_at(ts, machine, p) && ts[p].priority).count()
+fn others_running(ts: &[Ticket], machine: usize) -> usize {
+    (0..ts.len()).filter(|&p| running_at(ts, machine, p) && !ts[p].priority).count()
 }
 
 fn aged(t: &Ticket, now: Option<u64>) -> bool {
@@ -54,8 +54,13 @@ fn has_room(ts: &[Ticket], machine: usize, k: usize) -> bool {
 }
 
 fn priority_allowed(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool) -> bool {
-    let waiting = (0..ts.len()).any(|k| has_room(ts, machine, k) && tier(&ts[k], now) == 1);
-    if machine >= 2 { priority_running(ts, machine) < machine - 1 } else { !(last && waiting) }
+    let others = (0..ts.len()).any(|k| has_room(ts, machine, k) && tier(&ts[k], now) != 0);
+    let aged = (0..ts.len()).any(|k| has_room(ts, machine, k) && tier(&ts[k], now) == 1);
+    if machine >= 2 {
+        !others || others_running(ts, machine) > 0 || running(ts, machine) + 1 < machine
+    } else {
+        !(last && aged)
+    }
 }
 
 fn candidate(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool, k: usize) -> bool {
@@ -102,6 +107,13 @@ fn violations(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool) -> Ve
     }
     if fair.len() > 1 {
         broken.push("one_at_a_time");
+    }
+    // While another ticket waits and none of them runs, the last free slot is not a priority one.
+    let others_wait = (0..ts.len()).any(|a| has_room(ts, machine, a) && tier(&ts[a], now) != 0);
+    if machine >= 2 && others_wait && others_running(ts, machine) == 0 && running(ts, machine) + 1 >= machine
+        && fair.iter().any(|&i| ts[i].priority)
+    {
+        broken.push("the_last_slot_goes_to_another_ticket");
     }
     if (0..ts.len()).any(|j| candidate(ts, machine, now, last, j)) && fair.is_empty() {
         broken.push("some_candidate_starts");
