@@ -21,7 +21,7 @@
 ## 渡さないもの・残すもの
 
 - コンテナに渡すのはコミット済みのソースの bundle だけ。Mac・Spark のフォルダ、鍵、トークン、Docker のソケット、環境変数の秘密は渡さない。`--cap-drop ALL`・`no-new-privileges`・root でない利用者・`--cpus 4 --memory 6g --memory-swap 6g --pids-limit 8192`。
-- Spark に残るもの：イメージ `heavy-queue-remote-check:<tag>`、名前つきの buildx builder `heavy-queue-remote-check` とその build cache、spark2 の名前つきボリューム `heavy-queue-remote-check-cache-<枠>`（ビルドの成果と公開の依存だけ、`target` が 120GiB を超えたら次の回に消す。作業ツリーの `target/` をそこへのリンクにし、`CARGO_TARGET_DIR` は Mac と同じく設定しない。設定すると試験の fixture の cargo metadata に受け継がれ、fraktor-rs #1491 の形で試験が空振りする）、`~/.cache/heavy-queue-remote-check/` の空のロックのファイル。どれもラベル `heavy-queue-remote-check` か名前で絞れる。
+- Spark に残るもの：イメージ `heavy-queue-remote-check:<tag>`、名前つきの buildx builder `heavy-queue-remote-check` とその build cache、spark2 の名前つきボリューム `heavy-queue-remote-check-cache-<枠>`（枠ごとに1つ）（ビルドの成果と公開の依存だけ、`target` が 120GiB を超えたら次の回に消す。作業ツリーの `target/` をそこへのリンクにし、`CARGO_TARGET_DIR` は Mac と同じく設定しない。設定すると試験の fixture の cargo metadata に受け継がれ、fraktor-rs #1491 の形で試験が空振りする）、`~/.cache/heavy-queue-remote-check/` の空のロックのファイル。どれもラベル `heavy-queue-remote-check` か名前で絞れる。
 
 ## 入れ方・片付け
 
@@ -37,4 +37,4 @@ heavy-queue-remote-check status                      # 別の列の札と、各�
 bash remote-check/tests/test_entry.sh                # Mac 側の判断の試験（偽の ssh と heavy-queue）
 ```
 
-`~/.config/heavy-queue-remote-check/hosts` は `<ssh の台> <枠> <ボリューム yes|no>` を1行ずつ。spark3・spark4 は CI のランナー専用なので書かない。設定の値は環境変数で変えられる：`HQRC_MEMORY_GIB`（6）、`HQRC_FLOOR_GIB`（6）、`HQRC_CPUS`（4）、`FRAKTOR_JOBS`（2）、`HQRC_TIMEOUT_S`（3600）。`HQRC_WATCH_FLOOR_GIB` は走っている間の見張りの下限だけを変える試験用（既定は `HQRC_FLOOR_GIB` と同じ）。
+`~/.config/heavy-queue-remote-check/hosts` は `<ssh の台> <枠> <ボリューム yes|no>` を1行ずつ。spark3・spark4 は CI のランナー専用なので書かない。設定の値は環境変数で変えられる：`HQRC_MEMORY_GIB`（6）、`HQRC_FLOOR_GIB`（6）、`HQRC_CPUS`（8）、`HQRC_JOBS`（4。Mac の `FRAKTOR_JOBS` は使わない）、`HQRC_TIMEOUT_S`（3600）。`HQRC_WATCH_FLOOR_GIB` は走っている間の見張りの下限だけを変える試験用（既定は `HQRC_FLOOR_GIB` と同じ）。

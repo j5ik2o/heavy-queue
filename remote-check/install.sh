@@ -18,8 +18,8 @@ ln -sfn "$lib/heavy-queue-remote-check" "$HOME/.local/bin/heavy-queue-remote-che
 if [ ! -s "$config_dir/hosts" ]; then
   cat > "$config_dir/hosts" <<'HOSTS'
 # <ssh host> <slots> <keep a build volume: yes|no>   (spark3 and spark4 run CI; never list them)
-spark2 1 yes
-spark1 1 no
+spark2 2 yes
+spark1 2 no
 HOSTS
 fi
 echo "installed: image tag $(cat "$lib/IMAGE_TAG"); hosts in $config_dir/hosts"
