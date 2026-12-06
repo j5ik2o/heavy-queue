@@ -1,0 +1,82 @@
+"""The tiered rule of 2026-12-07 (元帥, msg_eb12bafbaab8), written from its text as a reference for
+the Rust decision. It reuses the pinned rule's Ticket and limits.
+
+1. Tiers: priority, then waited over AGED_SECONDS, then the rest. Inside a tier, the ticket whose
+   repository runs the fewest tickets first, the earlier one among equals. `aged_order="oldest"`
+   orders the waited-over tier by queue position only (the option asked about).
+2. Priority tickets use at most `machine - 1` slots. With `machine == 1`, a priority ticket does
+   not start right after another priority start while a ticket that waited over AGED_SECONDS
+   waits (`last_priority` is the class of the decider's last start).
+3. Exclusive tickets and tickets of older copies (no repository) are judged as before.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Sequence
+
+from check_pr_queue_rules import AGED_SECONDS, Ticket, effective_slots
+
+
+def aged(ticket: Ticket, now: float | None) -> bool:
+    return ticket.ages and now is not None and now - ticket.enqueued >= AGED_SECONDS
+
+
+def tier(ticket: Ticket, now: float | None) -> int:
+    return 0 if ticket.priority else 1 if aged(ticket, now) else 2
+
+
+def next_index(
+    tickets: Sequence[Ticket], machine: int, now: float | None, last_priority: bool,
+    skip: frozenset[str] = frozenset(), aged_order: str = "per_repo",
+) -> int | None:
+    def limit(ticket: Ticket) -> int:
+        return effective_slots(machine, ticket.requested)
+
+    running = [
+        t for position, t in enumerate(tickets) if t.started or (t.repo is None and position < limit(t))
+    ]
+    per_repo = Counter(t.repo for t in running)
+    priority_running = sum(1 for t in running if t.priority)
+    candidates = []
+    for position, t in enumerate(tickets):
+        if t.exclusive:
+            break
+        if t.started or t.repo is None or t.name in skip or len(running) >= limit(t):
+            continue
+        candidates.append((tier(t, now), position, t))
+    aged_waiting = any(level == 1 for level, _, _ in candidates)
+
+    def allowed(level: int) -> bool:
+        if level != 0:
+            return True
+        if machine >= 2:
+            return priority_running < machine - 1
+        return not (last_priority and aged_waiting)
+
+    keys = []
+    for level, position, t in candidates:
+        if not allowed(level):
+            continue
+        load = 0 if (level == 1 and aged_order == "oldest") else per_repo[t.repo]
+        keys.append(((level, load, position), position))
+    return min(keys)[1] if keys else None
+
+
+def may_start(
+    tickets: Sequence[Ticket], index: int, machine: int, now: float | None, last_priority: bool,
+    skip: frozenset[str] = frozenset(), aged_order: str = "per_repo",
+) -> bool:
+    def limit(ticket: Ticket) -> int:
+        return effective_slots(machine, ticket.requested)
+
+    own = tickets[index]
+    if own.exclusive:
+        return index == 0
+    if own.repo is None:
+        ahead = tickets[:index]
+        return len(ahead) < limit(own) and not any(t.exclusive for t in ahead)
+    running = [t for position, t in enumerate(tickets) if t.started or (t.repo is None and position < limit(t))]
+    if len(running) >= limit(own):
+        return False
+    return next_index(tickets, machine, now, last_priority, skip, aged_order) == index

@@ -2,7 +2,7 @@
 # Wait for the cutover's conditions: fraktor-rs main runs `heavy-queue run` from check_pr.sh, and
 # the queue holds at most 5 tickets. Also ends when main changes how it queues, to look again.
 set -u
-repo=/Users/j5ik2o/orca/workspaces/fraktor-ng-rs/booby-2
+repo="${FRAKTOR_REPO:?set FRAKTOR_REPO to a fraktor-rs checkout}"
 queue="$HOME/.cache/fraktor-rs/check-pr-queue"
 files="scripts/check_pr.sh scripts/check_pr_queue.py"
 git -C "$repo" fetch -q origin main
