@@ -13,6 +13,9 @@ pub struct Record {
     pub priority: Option<String>,
     pub ages: bool,
     pub enqueued: f64,
+    /// Passed over as `skip` of the Python rule: never chosen. Only a ticket that writes a
+    /// repository can be chosen, so only such a ticket is changed.
+    pub skipped: bool,
 }
 
 /// Seconds to ticks, rounding down. Exact for every time at or after 2^30 seconds, where a double
@@ -40,7 +43,8 @@ pub fn tickets(records: &[Record]) -> Vec<decide::Ticket> {
                     names.len() - 1
                 })
             }),
-            requested: record.requested.map(slots),
+            // A limit of zero keeps the ticket out of the candidates and changes nothing else.
+            requested: if record.skipped && record.repo.is_some() { Some(0) } else { record.requested.map(slots) },
             priority: record.priority.as_deref().is_some_and(|reason| !reason.is_empty()),
             ages: record.ages,
             enqueued: ticks(record.enqueued),
@@ -55,8 +59,8 @@ pub fn decide_all(records: &[Record], machine: i64, now: Option<f64>) -> Vec<boo
     (0..tickets.len()).map(|index| decide::may_start(&tickets, index, slots(machine), now)).collect()
 }
 
-/// One case per line: `machine now count` and then seven fields per ticket, `exclusive started
-/// repo requested priority ages enqueued`. `-` is None, and a string is `x` and its UTF-8 in hex.
+/// One case per line: `machine now count` and then eight fields per ticket, `exclusive started
+/// repo requested priority ages enqueued skipped`. `-` is None, and a string is `x` and its UTF-8 in hex.
 pub fn parse_case(line: &str) -> Result<(Vec<Record>, i64, Option<f64>), String> {
     let mut fields = line.split_whitespace();
     let mut next = || fields.next().ok_or_else(|| format!("short line: {line}"));
@@ -73,6 +77,7 @@ pub fn parse_case(line: &str) -> Result<(Vec<Record>, i64, Option<f64>), String>
             priority: optional(next()?, text)?,
             ages: flag(next()?)?,
             enqueued: float(next()?)?,
+            skipped: flag(next()?)?,
         });
     }
     Ok((records, machine, now))
@@ -122,7 +127,7 @@ mod tests {
 
     #[test]
     fn a_case_line_reads_back() {
-        let (records, machine, now) = parse_case("3 - 1 0 1 x6f2f61 -2 x 1 1796559621.5").unwrap();
+        let (records, machine, now) = parse_case("3 - 1 0 1 x6f2f61 -2 x 1 1796559621.5 0").unwrap();
         assert_eq!((machine, now), (3, None));
         assert_eq!(records[0].repo.as_deref(), Some("o/a"));
         assert_eq!(records[0].priority.as_deref(), Some(""));

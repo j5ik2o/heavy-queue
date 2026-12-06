@@ -66,12 +66,12 @@ def text(value: str | None) -> str:
     return "-" if value is None else "x" + value.encode().hex()
 
 
-def line(tickets, machine: int, now: float | None) -> str:
+def line(tickets, machine: int, now: float | None, skip: frozenset[str] = frozenset()) -> str:
     fields = [str(machine), "-" if now is None else repr(now), str(len(tickets))]
     for t in tickets:
         fields += [
             str(int(t.exclusive)), str(int(t.started)), text(t.repo),
-            "-" if t.requested is None else str(t.requested), text(t.priority), str(int(t.ages)), repr(t.enqueued),
+            "-" if t.requested is None else str(t.requested), text(t.priority), str(int(t.ages)), repr(t.enqueued), str(int(t.name in skip)),
         ]
     return " ".join(fields)
 
@@ -79,18 +79,25 @@ def line(tickets, machine: int, now: float | None) -> str:
 def main() -> int:
     pinned()
     binary, count = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 20000
-    cases = [("mixed_queues", c) for c in mixed_queues(rules, 3000, seed=1504)]
+    cases = [("mixed_queues", (*c, frozenset())) for c in mixed_queues(rules, 3000, seed=1504)]
     for seed in range(5):
-        cases += [(f"broad:{seed}", c) for c in broad_queues(count, seed)]
+        cases += [(f"broad:{seed}", (*c, frozenset())) for c in broad_queues(count, seed)]
+    chooser = random.Random(2289)
+    for seed in range(5, 7):
+        cases += [
+            (f"skip:{seed}", (t, m, now, frozenset(x.name for x in t if chooser.random() < 0.3)))
+            for t, m, now in broad_queues(count, seed)
+        ]
     expected = [
-        " ".join("1" if rules.may_start(t, i, m, now) else "0" for i in range(len(t))) for _, (t, m, now) in cases
+        " ".join("1" if rules.may_start(t, i, m, now, skip) else "0" for i in range(len(t)))
+        for _, (t, m, now, skip) in cases
     ]
     feed = "\n".join(line(*case) for _, case in cases) + "\n"
     got = subprocess.run([binary], input=feed, capture_output=True, text=True, check=True).stdout.splitlines()
     assert len(got) == len(cases), (len(got), len(cases))
     mismatches = [(name, case, e, g) for (name, case), e, g in zip(cases, expected, got) if e != g]
     starts = sum(e.count("1") for e in expected)
-    indices = sum(len(t) for _, (t, _, _) in cases)
+    indices = sum(len(case[0]) for _, case in cases)
     print(f"cases {len(cases)} indices {indices} starts {starts} mismatches {len(mismatches)}")
     for name, case, e, g in mismatches[:5]:
         print(f"{name}: python {e} rust {g}\n  {line(*case)}")
