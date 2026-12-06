@@ -24,6 +24,11 @@ const PROCESS_INTERVAL: Duration = Duration::from_secs(5);
 /// A ticket of a copy that judges itself, chosen this long without starting, is passed over.
 /// Such an owner agrees with this rule within its 0.5 s poll unless its own rule differs.
 pub const STALL: Duration = Duration::from_secs(10);
+/// A start the decider gave is taken back when the run has not begun its command this long after
+/// (its owner is stopped, say): the slot would stay taken while nothing runs.
+pub const START_UNCONFIRMED: Duration = Duration::from_secs(30);
+/// A ticket whose start was taken back is not chosen again for this long.
+pub const TAKEN_BACK: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub struct Queue {
@@ -88,6 +93,7 @@ pub struct Decider {
     parents_read: Option<Instant>,
     chosen_since: Option<(String, Instant)>,
     skipped: HashSet<String>,
+    taken_back: HashMap<String, Instant>,
 }
 
 pub struct Pass {
@@ -106,11 +112,14 @@ impl Decider {
         tickets::mark_positional(&queue.dir);
         let mut tickets = processes::with_running_owners(tickets::live_tickets(&queue.dir), &self.parents);
         let machine = queue.machine_slots();
+        self.take_back_unconfirmed(&queue.dir, &mut tickets)?;
         let waiting: HashSet<&String> = tickets.iter().filter(|t| !t.started).map(|t| &t.name).collect();
         self.skipped.retain(|name| waiting.contains(name));
+        self.taken_back.retain(|name, at| waiting.contains(name) && at.elapsed() < TAKEN_BACK);
         let mut granted = Vec::new();
         loop {
-            let decided = decisions(&tickets, machine, now_seconds(), &self.skipped);
+            let passed_over: HashSet<String> = self.skipped.iter().chain(self.taken_back.keys()).cloned().collect();
+            let decided = decisions(&tickets, machine, now_seconds(), &passed_over);
             if let Some(i) = (0..tickets.len()).find(|&i| decided[i] && tickets[i].decider && !tickets[i].started) {
                 tickets::grant(&queue.dir, &tickets[i].name)?;
                 tickets[i].started = true;
@@ -137,6 +146,24 @@ impl Decider {
         tickets::drop_orphan_markers(&queue.dir);
         lock.unlock()?;
         Ok(Pass { live: tickets.len(), granted })
+    }
+
+    /// Under the start lock: a client ticket started START_UNCONFIRMED ago whose run has not
+    /// written its running marker loses its start. The client starts its command under the same
+    /// lock and only while its marker exists, so no command runs uncounted.
+    fn take_back_unconfirmed(&mut self, dir: &Path, tickets: &mut [TicketFile]) -> std::io::Result<()> {
+        let now = now_seconds();
+        for t in tickets.iter_mut().filter(|t| t.decider && t.started) {
+            let path = dir.join(&t.name);
+            let unconfirmed = !tickets::running_marker(&path).exists();
+            if unconfirmed && t.began.is_some_and(|began| now - began >= START_UNCONFIRMED.as_secs_f64()) {
+                tickets::revoke(dir, &t.name)?;
+                t.started = false;
+                t.began = None;
+                self.taken_back.insert(t.name.clone(), Instant::now());
+            }
+        }
+        Ok(())
     }
 }
 

@@ -33,6 +33,7 @@ QUEUE_DIR_ENV = ("HEAVY_QUEUE_DIR", "FRAKTOR_CHECK_PR_QUEUE_DIR")
 HELD_ENV = "HEAVY_QUEUE_HELD"
 DECIDER_ENV = "HEAVY_QUEUE_DECIDER"
 DECIDER_LOCK = ".decider.lock"
+START_LOCK = ".start.lock"
 DEFAULT_SLOTS = 3
 POLL_SECONDS = 0.1
 DECIDER_CHECK_SECONDS = 2.0
@@ -107,6 +108,22 @@ def repository(worktree: str) -> str:
 
 def started_marker(ticket: Path) -> Path:
     return ticket.with_name(ticket.name + ".started")
+
+
+def running_marker(ticket: Path) -> Path:
+    """Created under the start lock once the command runs; the decider takes back a start without it."""
+    return ticket.with_name(ticket.name + ".running")
+
+
+def start_command(directory: Path, path: Path, command: list[str], env: Mapping[str, str]) -> subprocess.Popen | None:
+    """Start the command if the start still stands; the decider takes back starts under the same lock."""
+    with (directory / START_LOCK).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not started_marker(path).exists():
+            return None
+        child = subprocess.Popen(command, env={**env, HELD_ENV: str(path)})
+        running_marker(path).touch()
+        return child
 
 
 def read_ticket(path: Path) -> dict | None:
@@ -269,8 +286,10 @@ def run(command: list[str], exclusive: bool, env: Mapping[str, str], priority: s
         os.execvp(command[0], command)
     path, handle = enqueue(directory, os.getcwd(), exclusive, requested, repository(os.getcwd()), priority)
     try:
-        wait_for_slot(directory, path, requested, env)
-        child = subprocess.Popen(command, env={**env, HELD_ENV: str(path)})
+        child = None
+        while child is None:
+            wait_for_slot(directory, path, requested, env)
+            child = start_command(directory, path, command, env)
         forward = lambda signum, _frame: child.send_signal(signum)  # noqa: E731
         signal.signal(signal.SIGTERM, forward)
         signal.signal(signal.SIGHUP, forward)
@@ -285,6 +304,7 @@ def run(command: list[str], exclusive: bool, env: Mapping[str, str], priority: s
     finally:
         path.unlink(missing_ok=True)
         started_marker(path).unlink(missing_ok=True)
+        running_marker(path).unlink(missing_ok=True)
         handle.close()
 
 

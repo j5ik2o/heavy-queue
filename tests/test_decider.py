@@ -43,6 +43,7 @@ WORK = (
 )
 TIMEOUT = 30.0
 STALL_SECONDS = 10.0
+START_UNCONFIRMED, TAKEN_BACK = 30.0, 60.0
 
 
 def wait_until(condition, timeout: float = TIMEOUT) -> None:
@@ -190,6 +191,34 @@ class DeciderTest(unittest.TestCase):
         self.release("r0")
         self.release("current")
         wait_until(lambda: "low" in self.started())
+
+    # A chosen ticket whose owner is alive but never begins its command (stopped, say) kept the
+    # only slot for two hours on 2026-12-06.
+
+    def stopped_while_chosen(self, copy: str | None) -> subprocess.Popen:
+        self.set_machine_limit(1)
+        self.start("a", copy=copy)
+        wait_until(lambda: self.started() == ["a"])
+        stopped = self.start("b", copy=copy)
+        os.kill(stopped.pid, signal.SIGSTOP)
+        self.addCleanup(lambda: stopped.poll() is None and os.kill(stopped.pid, signal.SIGCONT))
+        self.start("c", copy=copy)
+        self.release("a")
+        return stopped
+
+    def test_a_stopped_chosen_owner_holds_the_queue_among_copies_that_judge_themselves(self) -> None:
+        self.stopped_while_chosen(copy=BEFORE_SKIP)
+        self.hold_still(2 * STALL_SECONDS, ["a"])
+
+    def test_a_start_whose_command_never_begins_is_taken_back_and_the_slot_reused(self) -> None:
+        stopped = self.stopped_while_chosen(copy=None)
+        began = time.monotonic()
+        wait_until(lambda: "c" in self.started(), timeout=START_UNCONFIRMED + TIMEOUT)
+        self.assertGreaterEqual(time.monotonic() - began, START_UNCONFIRMED - 5)
+        self.assertEqual(self.started(), ["a", "c"])
+        os.kill(stopped.pid, signal.SIGCONT)
+        self.release("c")
+        wait_until(lambda: self.started() == ["a", "c", "b"], timeout=TAKEN_BACK + TIMEOUT)
 
     def test_a_new_ticket_ages_and_waits_for_the_decider(self) -> None:
         self.set_machine_limit(1)

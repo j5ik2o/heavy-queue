@@ -28,6 +28,13 @@ pub struct TicketFile {
     pub decider: bool,
 }
 
+/// The file a waiting run of the decider's client creates, under the start lock, once its command runs.
+pub fn running_marker(ticket: &Path) -> PathBuf {
+    let mut name = ticket.file_name().unwrap_or_default().to_os_string();
+    name.push(".running");
+    ticket.with_file_name(name)
+}
+
 pub fn started_marker(ticket: &Path) -> PathBuf {
     let mut name = ticket.file_name().unwrap_or_default().to_os_string();
     name.push(".started");
@@ -145,6 +152,7 @@ pub fn live_tickets(directory: &Path) -> Vec<TicketFile> {
             Ok(()) => {
                 let _removed = std::fs::remove_file(&path);
                 let _marker = std::fs::remove_file(started_marker(&path));
+                let _running = std::fs::remove_file(running_marker(&path));
             }
         }
     }
@@ -181,12 +189,18 @@ pub fn grant(directory: &Path, name: &str) -> std::io::Result<()> {
     File::create(&marker)?.flush()
 }
 
+/// Take back a start: remove the started marker of a ticket whose command never began.
+pub fn revoke(directory: &Path, name: &str) -> std::io::Result<()> {
+    std::fs::remove_file(started_marker(&directory.join(name)))
+}
+
 /// Remove markers whose ticket is gone: a run that ended just as the decider started it.
 pub fn drop_orphan_markers(directory: &Path) {
     for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
         let path = entry.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-        if let Some(ticket) = name.strip_suffix(".started").filter(|t| t.ends_with(".ticket")) {
+        let ticket = name.strip_suffix(".started").or_else(|| name.strip_suffix(".running"));
+        if let Some(ticket) = ticket.filter(|t| t.ends_with(".ticket")) {
             if !directory.join(ticket).exists() {
                 let _removed = std::fs::remove_file(&path);
             }
