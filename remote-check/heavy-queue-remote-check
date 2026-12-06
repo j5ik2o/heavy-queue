@@ -35,8 +35,11 @@ log_dir="${FRAKTOR_CHECK_PR_LOG_DIR:-$HOME/.cache/fraktor-rs/check-pr-logs}"
 image="${HQRC_IMAGE:-heavy-queue-remote-check:$(cat "$self_dir/IMAGE_TAG" 2>/dev/null || echo missing)}"
 mem_gib="${HQRC_MEMORY_GIB:-6}"
 floor_gib="${HQRC_FLOOR_GIB:-6}"
-cpus="${HQRC_CPUS:-4}"
-jobs="${FRAKTOR_JOBS:-2}"
+# Measured on spark1 (item 2298): cpus 4 / jobs 2 took 653 s, 8 / 4 took 411 s, 12 / 8 took 334 s.
+# 8 / 4 lets two containers share a 20-core host. FRAKTOR_JOBS is the Mac's
+# setting and is not used here.
+cpus="${HQRC_CPUS:-8}"
+jobs="${HQRC_JOBS:-4}"
 limit_s="${HQRC_TIMEOUT_S:-3600}"
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 mkdir -p "$state_dir" "$queue_dir" "$log_dir"
