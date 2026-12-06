@@ -72,14 +72,14 @@ def decide.is_running
               ok (position < i)
     | some _ => ok false
 
-/-- [heavy_queue::decide::running_count]: loop body 0:
+/-- [heavy_queue::decide::running_count]: loop 0:
     Source: 'src/decide.rs', lines 52:4-57:5
     Visibility: public -/
-@[rust_loop_body]
-def decide.running_count_loop.body
+@[rust_loop]
+def decide.running_count_loop
   (tickets : Slice decide.Ticket) (machine : Std.Usize) (count : Std.Usize)
   (position : Std.Usize) :
-  Result (ControlFlow (Std.Usize × Std.Usize) Std.Usize)
+  Result Std.Usize
   := do
   let i := Slice.len tickets
   if position < i
@@ -90,22 +90,9 @@ def decide.running_count_loop.body
                    then count + 1#usize
                    else ok count
     let position1 ← position + 1#usize
-    ok (cont (count1, position1))
-  else ok (done count)
-
-/-- [heavy_queue::decide::running_count]: loop 0:
-    Source: 'src/decide.rs', lines 52:4-57:5
-    Visibility: public -/
-@[rust_loop]
-def decide.running_count_loop
-  (tickets : Slice decide.Ticket) (machine : Std.Usize) (count : Std.Usize)
-  (position : Std.Usize) :
-  Result Std.Usize
-  := do
-  loop
-    (fun (count1, position1) => decide.running_count_loop.body tickets machine
-      count1 position1)
-    (count, position)
+    decide.running_count_loop tickets machine count1 position1
+  else ok count
+partial_fixpoint
 
 /-- [heavy_queue::decide::running_count]:
     Source: 'src/decide.rs', lines 49:0-59:1
@@ -117,14 +104,14 @@ def decide.running_count
   := do
   decide.running_count_loop tickets machine 0#usize 0#usize
 
-/-- [heavy_queue::decide::running_in_repo]: loop body 0:
+/-- [heavy_queue::decide::running_in_repo]: loop 0:
     Source: 'src/decide.rs', lines 65:4-78:5
     Visibility: public -/
-@[rust_loop_body]
-def decide.running_in_repo_loop.body
+@[rust_loop]
+def decide.running_in_repo_loop
   (tickets : Slice decide.Ticket) (machine : Std.Usize) (repo : Std.Usize)
   (count : Std.Usize) (position : Std.Usize) :
-  Result (ControlFlow (Std.Usize × Std.Usize) Std.Usize)
+  Result Std.Usize
   := do
   let i := Slice.len tickets
   if position < i
@@ -141,22 +128,9 @@ def decide.running_in_repo_loop.body
                         else ok count
       else ok count
     let position1 ← position + 1#usize
-    ok (cont (count1, position1))
-  else ok (done count)
-
-/-- [heavy_queue::decide::running_in_repo]: loop 0:
-    Source: 'src/decide.rs', lines 65:4-78:5
-    Visibility: public -/
-@[rust_loop]
-def decide.running_in_repo_loop
-  (tickets : Slice decide.Ticket) (machine : Std.Usize) (repo : Std.Usize)
-  (count : Std.Usize) (position : Std.Usize) :
-  Result Std.Usize
-  := do
-  loop
-    (fun (count1, position1) => decide.running_in_repo_loop.body tickets
-      machine repo count1 position1)
-    (count, position)
+    decide.running_in_repo_loop tickets machine repo count1 position1
+  else ok count
+partial_fixpoint
 
 /-- [heavy_queue::decide::running_in_repo]:
     Source: 'src/decide.rs', lines 62:0-80:1
@@ -168,23 +142,6 @@ def decide.running_in_repo
   := do
   decide.running_in_repo_loop tickets machine repo 0#usize 0#usize
 
-/-- [heavy_queue::decide::exclusive_before]: loop body 0:
-    Source: 'src/decide.rs', lines 84:4-91:1
-    Visibility: public -/
-@[rust_loop_body]
-def decide.exclusive_before_loop.body
-  (tickets : Slice decide.Ticket) (index : Std.Usize) (position : Std.Usize) :
-  Result (ControlFlow Std.Usize Bool)
-  := do
-  if position < index
-  then
-    let t ← Slice.index_usize tickets position
-    if t.exclusive
-    then ok (done true)
-    else let position1 ← position + 1#usize
-         ok (cont position1)
-  else ok (done false)
-
 /-- [heavy_queue::decide::exclusive_before]: loop 0:
     Source: 'src/decide.rs', lines 84:4-91:1
     Visibility: public -/
@@ -193,10 +150,16 @@ def decide.exclusive_before_loop
   (tickets : Slice decide.Ticket) (index : Std.Usize) (position : Std.Usize) :
   Result Bool
   := do
-  loop
-    (fun position1 => decide.exclusive_before_loop.body tickets index
-      position1)
-    position
+  if position < index
+  then
+    let t ← Slice.index_usize tickets position
+    if t.exclusive
+    then ok true
+    else
+      let position1 ← position + 1#usize
+      decide.exclusive_before_loop tickets index position1
+  else ok false
+partial_fixpoint
 
 /-- [heavy_queue::decide::exclusive_before]:
     Source: 'src/decide.rs', lines 82:0-91:1
@@ -227,23 +190,22 @@ def decide.is_urgent
         else ok false
     else ok false
 
-/-- [heavy_queue::decide::chosen]: loop body 0:
+/-- [heavy_queue::decide::chosen]: loop 0:
     Source: 'src/decide.rs', lines 114:4-144:5
     Visibility: public -/
-@[rust_loop_body]
-def decide.chosen_loop.body
+@[rust_loop]
+def decide.chosen_loop
   (tickets : Slice decide.Ticket) (machine : Std.Usize) (now : Option Std.U64)
   (running : Std.Usize) (best : Option Std.Usize) (best_urgent : Bool)
   (best_count : Std.Usize) (position : Std.Usize) :
-  Result (ControlFlow ((Option Std.Usize) × Bool × Std.Usize × Std.Usize)
-    (Option Std.Usize))
+  Result (Option Std.Usize)
   := do
   let i := Slice.len tickets
   if position < i
   then
     let ticket ← Slice.index_usize tickets position
     if ticket.exclusive
-    then ok (done best)
+    then ok best
     else
       let (best1, best_urgent1, best_count1) ←
         if ticket.started
@@ -276,24 +238,10 @@ def decide.chosen_loop.body
               else ok (best, best_urgent, best_count)
           else ok (best, best_urgent, best_count)
       let position1 ← position + 1#usize
-      ok (cont (best1, best_urgent1, best_count1, position1))
-  else ok (done best)
-
-/-- [heavy_queue::decide::chosen]: loop 0:
-    Source: 'src/decide.rs', lines 114:4-144:5
-    Visibility: public -/
-@[rust_loop]
-def decide.chosen_loop
-  (tickets : Slice decide.Ticket) (machine : Std.Usize) (now : Option Std.U64)
-  (running : Std.Usize) (best : Option Std.Usize) (best_urgent : Bool)
-  (best_count : Std.Usize) (position : Std.Usize) :
-  Result (Option Std.Usize)
-  := do
-  loop
-    (fun (best1, best_urgent1, best_count1, position1) =>
-      decide.chosen_loop.body tickets machine now running best1 best_urgent1
-      best_count1 position1)
-    (best, best_urgent, best_count, position)
+      decide.chosen_loop tickets machine now running best1 best_urgent1
+        best_count1 position1
+  else ok best
+partial_fixpoint
 
 /-- [heavy_queue::decide::chosen]:
     Source: 'src/decide.rs', lines 109:0-146:1
