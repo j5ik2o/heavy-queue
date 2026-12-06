@@ -273,7 +273,8 @@ pub fn status(queue: &Queue) -> String {
     let mut waiting = 0;
     for (i, t) in tickets.iter().enumerate() {
         let label = if t.started {
-            if table.is_empty() || starts.contains_key(&t.pid) { "実行中".to_string() } else { "実行中（コマンドのプロセスが無い）".to_string() }
+            // A started ticket runs its command as a direct child, whatever its name.
+            if table.is_empty() || table.values().any(|p| p.0 == t.pid) { "実行中".to_string() } else { "実行中（コマンドのプロセスが無い）".to_string() }
         } else if t.legacy && table.is_empty() {
             "旧版の札（実行中か順番待ちかは分からない）".to_string()
         } else if !t.legacy && decided[i] {

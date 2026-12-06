@@ -199,7 +199,7 @@ M1a は答えが変わらない書き換えで、Python との食い違いも破
 
 ### 待つ側（`client/heavy_queue.py`）
 
-- f46d01bee の入口から判定を消したもの。`run`・`status`・`--exclusive`・`--priority`、`HEAVY_QUEUE_DIR`・`FRAKTOR_CHECK_PR_QUEUE_DIR`・`HEAVY_QUEUE_SLOTS`・`FRAKTOR_CHECK_PR_SLOTS`・`HEAVY_QUEUE_CONFIG`・`HEAVY_QUEUE_HELD`、札の名前と中身、入れ子の実行、シグナルの受け渡し、終了コードは今と同じ。
+- f46d01bee の入口から判定を消したもの。送る直前に #1504 のブランチの先頭 b40cccb24 で入口に入った2つの直し（origin の authority から認証情報を先に落とす、走っている札は名前を問わず持ち主の子で判定する）も、待つ側と判定役の status に入れた。規則と札のモジュールは b40cccb24 でも f46d01bee と同じ。`run`・`status`・`--exclusive`・`--priority`、`HEAVY_QUEUE_DIR`・`FRAKTOR_CHECK_PR_QUEUE_DIR`・`HEAVY_QUEUE_SLOTS`・`FRAKTOR_CHECK_PR_SLOTS`・`HEAVY_QUEUE_CONFIG`・`HEAVY_QUEUE_HELD`、札の名前と中身、入れ子の実行、シグナルの受け渡し、終了コードは今と同じ。
 - 札に `"ages": true` と `"decider": true` を書き、札の lock を持ったまま、判定役が印を作るのを待つ。自分では判定しない。
 - 2秒ごとに `.decider.lock` を確かめ、判定役がいなければその場の判定役を起こす（`heavy-queue-decider run --idle-exit 600`、列のディレクトリで、別のセッションで）。LaunchAgent が動いていればこれは起きない。起こせなければ一度だけ知らせ、待ち続ける。
 - 判定役の実行ファイルは、`HEAVY_QUEUE_DECIDER`、起動したリンクの隣（入れたときの `~/.local/bin`）、この Python ファイルの隣、`PATH` の順で探す（`test_install_and_rollback_switch_the_link_without_loading_an_agent` で、変数も `PATH` も無しに確かめた）。

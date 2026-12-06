@@ -91,6 +91,11 @@ def repository(worktree: str) -> str:
         return result.stdout.strip() if result.returncode == 0 else ""
 
     url = git("config", "--get", "remote.origin.url")
+    if "://" in url:
+        # Drop the userinfo of the authority first, so no part of the credentials can be taken for the owner.
+        scheme, _, rest = url.partition("://")
+        authority, slash, path = rest.partition("/")
+        url = f"{scheme}://{authority.rsplit('@', 1)[-1]}{slash}{path}"
     if url:
         # Only what follows the last "@" of a part, so credentials in the URL never reach the ticket.
         name = [part.rsplit("@", 1)[-1] for part in url.rstrip("/").removesuffix(".git").replace(":", "/").split("/")]
