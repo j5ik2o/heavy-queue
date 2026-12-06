@@ -2,8 +2,9 @@
 the Rust decision. It reuses the pinned rule's Ticket and limits.
 
 1. Tiers: priority, then waited over AGED_SECONDS, then the rest. Inside a tier, the ticket whose
-   repository runs the fewest tickets first, the earlier one among equals. `aged_order="oldest"`
-   orders the waited-over tier by queue position only (the option asked about).
+   repository runs the fewest tickets first, the earlier one among equals; the waited-over tier
+   goes by queue position alone (元帥 msg_07be4ba44e69, option a), so none of it waits forever.
+   `aged_order="per_repo"` keeps the per-repository order there (option b, for the simulation).
 2. Priority tickets use at most `machine - 1` slots. With `machine == 1`, a priority ticket does
    not start right after another priority start while a ticket that waited over AGED_SECONDS
    waits (`last_priority` is the class of the decider's last start).
@@ -28,7 +29,7 @@ def tier(ticket: Ticket, now: float | None) -> int:
 
 def next_index(
     tickets: Sequence[Ticket], machine: int, now: float | None, last_priority: bool,
-    skip: frozenset[str] = frozenset(), aged_order: str = "per_repo",
+    skip: frozenset[str] = frozenset(), aged_order: str = "oldest",
 ) -> int | None:
     def limit(ticket: Ticket) -> int:
         return effective_slots(machine, ticket.requested)
@@ -65,7 +66,7 @@ def next_index(
 
 def may_start(
     tickets: Sequence[Ticket], index: int, machine: int, now: float | None, last_priority: bool,
-    skip: frozenset[str] = frozenset(), aged_order: str = "per_repo",
+    skip: frozenset[str] = frozenset(), aged_order: str = "oldest",
 ) -> bool:
     def limit(ticket: Ticket) -> int:
         return effective_slots(machine, ticket.requested)

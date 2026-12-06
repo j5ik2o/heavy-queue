@@ -1,4 +1,6 @@
-//! Which waiting ticket may start: `may_start` of check_pr_queue_rules.py, without input or output.
+//! Which waiting ticket may start, without input or output: the tiered rule of 2026-12-07
+//! (oracle/tiered_rule.py), which on queues with no priority ticket and no ticket that waited
+//! AGED_TICKS answers as `may_start` of check_pr_queue_rules.py.
 //!
 //! Aeneas translates this module to Lean (lean/HeavyQueue/Decide.lean), so it uses only
 //! `while` loops over indices, `usize` and `u64`, and no iterators, floats or traits.
@@ -90,11 +92,12 @@ pub fn exclusive_before(tickets: &[Ticket], index: usize) -> bool {
     false
 }
 
-/// A priority ticket, or one whose owner ages it and that has waited AGED_TICKS (rank 0).
-pub fn is_urgent(ticket: &Ticket, now: Option<u64>) -> bool {
-    if ticket.priority {
-        return true;
-    }
+pub const TIER_PRIORITY: usize = 0;
+pub const TIER_AGED: usize = 1;
+pub const TIER_OTHER: usize = 2;
+
+/// Waited AGED_TICKS, by an owner that ages it.
+pub fn is_aged(ticket: &Ticket, now: Option<u64>) -> bool {
     if !ticket.ages {
         return false;
     }
@@ -104,12 +107,86 @@ pub fn is_urgent(ticket: &Ticket, now: Option<u64>) -> bool {
     }
 }
 
-/// The candidate with the least (rank, position), where rank is 0 for an urgent ticket and
-/// otherwise 1 + the running tickets of its repository. Ranks are compared without adding 1.
-pub fn chosen(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usize) -> Option<usize> {
+/// The tiers start in order: priority tickets, then tickets that waited AGED_TICKS, then the rest.
+pub fn tier(ticket: &Ticket, now: Option<u64>) -> usize {
+    if ticket.priority {
+        TIER_PRIORITY
+    } else if is_aged(ticket, now) {
+        TIER_AGED
+    } else {
+        TIER_OTHER
+    }
+}
+
+/// How many running tickets are priority tickets.
+pub fn priority_running(tickets: &[Ticket], machine: usize) -> usize {
+    let mut count = 0;
+    let mut position = 0;
+    while position < tickets.len() {
+        let ticket = &tickets[position];
+        if is_running(ticket, position, machine) && ticket.priority {
+            count += 1;
+        }
+        position += 1;
+    }
+    count
+}
+
+/// A ticket the order may choose, before the priority cap: it waits, writes a repository, and
+/// its own limit leaves room. The caller stops at the first exclusive ticket.
+pub fn has_room(ticket: &Ticket, machine: usize, running: usize) -> bool {
+    if ticket.started || running >= limit(machine, ticket.requested) {
+        return false;
+    }
+    match ticket.repo {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+/// Whether a ticket that waited AGED_TICKS waits with room, ahead of the first exclusive ticket.
+pub fn aged_waiting(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usize) -> bool {
+    let mut position = 0;
+    while position < tickets.len() {
+        let ticket = &tickets[position];
+        if ticket.exclusive {
+            return false;
+        }
+        if has_room(ticket, machine, running) && tier(ticket, now) == TIER_AGED {
+            return true;
+        }
+        position += 1;
+    }
+    false
+}
+
+/// Whether a priority ticket may take a slot. At most `machine - 1` priority tickets run, so one
+/// slot is left for the other tiers. With one slot, a priority ticket does not start right after
+/// a priority start while a ticket that waited AGED_TICKS waits: the two take turns.
+pub fn priority_allowed(machine: usize, priority_running: usize, last_priority: bool, aged_waiting: bool) -> bool {
+    if machine >= 2 {
+        priority_running < machine - 1
+    } else {
+        !(last_priority && aged_waiting)
+    }
+}
+
+/// What the order compares inside a tier: the running tickets of the repository, except in the
+/// aged tier, which goes by queue order alone, so that no aged ticket waits forever.
+pub fn load(tickets: &[Ticket], machine: usize, level: usize, repo: usize) -> usize {
+    if level == TIER_AGED {
+        0
+    } else {
+        running_in_repo(tickets, machine, repo)
+    }
+}
+
+/// The candidate with the least (tier, load, position). Priority tickets are candidates only
+/// when `allowed`.
+pub fn chosen(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usize, allowed: bool) -> Option<usize> {
     let mut best: Option<usize> = None;
-    let mut best_urgent = false;
-    let mut best_count = 0;
+    let mut best_tier = 0;
+    let mut best_load = 0;
     let mut position = 0;
     while position < tickets.len() {
         let ticket = &tickets[position];
@@ -119,22 +196,18 @@ pub fn chosen(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usi
         if !ticket.started && running < limit(machine, ticket.requested) {
             match ticket.repo {
                 Some(repo) => {
-                    let urgent = is_urgent(ticket, now);
-                    let count = if urgent { 0 } else { running_in_repo(tickets, machine, repo) };
-                    let better = match best {
-                        None => true,
-                        Some(_) => {
-                            if urgent {
-                                !best_urgent
-                            } else {
-                                !best_urgent && count < best_count
-                            }
+                    let level = tier(ticket, now);
+                    if level != TIER_PRIORITY || allowed {
+                        let count = load(tickets, machine, level, repo);
+                        let better = match best {
+                            None => true,
+                            Some(_) => level < best_tier || (level == best_tier && count < best_load),
+                        };
+                        if better {
+                            best = Some(position);
+                            best_tier = level;
+                            best_load = count;
                         }
-                    };
-                    if better {
-                        best = Some(position);
-                        best_urgent = urgent;
-                        best_count = count;
                     }
                 }
                 None => {}
@@ -146,7 +219,8 @@ pub fn chosen(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usi
 }
 
 /// Whether `tickets[index]` may start now under the machine-wide limit `machine`.
-pub fn may_start(tickets: &[Ticket], index: usize, machine: usize, now: Option<u64>) -> bool {
+/// `last_priority` is whether the decider's last start was a priority ticket.
+pub fn may_start(tickets: &[Ticket], index: usize, machine: usize, now: Option<u64>, last_priority: bool) -> bool {
     let own = &tickets[index];
     if own.exclusive {
         return index == 0;
@@ -158,7 +232,9 @@ pub fn may_start(tickets: &[Ticket], index: usize, machine: usize, now: Option<u
             if running >= limit(machine, own.requested) {
                 return false;
             }
-            match chosen(tickets, machine, now, running) {
+            let waiting = aged_waiting(tickets, machine, now, running);
+            let allowed = priority_allowed(machine, priority_running(tickets, machine), last_priority, waiting);
+            match chosen(tickets, machine, now, running, allowed) {
                 Some(position) => position == index,
                 None => false,
             }

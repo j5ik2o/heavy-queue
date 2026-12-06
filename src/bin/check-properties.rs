@@ -1,8 +1,12 @@
 //! Check the statements of lean/HeavyQueue/Properties.lean on random queues against
 //! `decide::may_start`, and print the first queue that breaks each one. It names which property
-//! a broken rule (scripts/mutants.py) gives up; the proofs cover every queue.
+//! a broken rule (scripts/mutants.py) gives up; the proofs cover every queue. Every word below
+//! (running, tier, load, candidate) is written here again, apart from src/decide.rs, so a broken
+//! rule cannot change what the check means.
 
-use heavy_queue::decide::{limit, may_start, Ticket, AGED_TICKS};
+use heavy_queue::decide::{limit, may_start, Ticket};
+
+const AGED: u64 = 3600 << 22;
 
 struct Rng(u64);
 
@@ -15,30 +19,56 @@ impl Rng {
     }
 }
 
-/// `urgent` of Spec.lean, written apart from `decide::is_urgent` so a broken rule cannot change it.
-fn is_urgent(t: &Ticket, now: Option<u64>) -> bool {
-    t.priority || (t.ages && now.is_some_and(|n| n >= t.enqueued && n - t.enqueued >= 3600 << 22))
+fn running_at(ts: &[Ticket], machine: usize, p: usize) -> bool {
+    ts[p].started || (ts[p].repo.is_none() && p < limit(machine, ts[p].requested))
 }
 
 fn running(ts: &[Ticket], machine: usize) -> usize {
-    (0..ts.len()).filter(|&p| ts[p].started || (ts[p].repo.is_none() && p < limit(machine, ts[p].requested))).count()
+    (0..ts.len()).filter(|&p| running_at(ts, machine, p)).count()
 }
 
-fn repo_load(ts: &[Ticket], machine: usize, t: &Ticket) -> usize {
-    (0..ts.len())
-        .filter(|&p| ts[p].started || (ts[p].repo.is_none() && p < limit(machine, ts[p].requested)))
-        .filter(|&p| t.repo.is_some() && ts[p].repo == t.repo)
-        .count()
+fn priority_running(ts: &[Ticket], machine: usize) -> usize {
+    (0..ts.len()).filter(|&p| running_at(ts, machine, p) && ts[p].priority).count()
 }
 
-fn candidate(ts: &[Ticket], machine: usize, k: usize) -> bool {
+fn aged(t: &Ticket, now: Option<u64>) -> bool {
+    t.ages && now.is_some_and(|n| t.enqueued + AGED <= n)
+}
+
+fn tier(t: &Ticket, now: Option<u64>) -> usize {
+    if t.priority { 0 } else if aged(t, now) { 1 } else { 2 }
+}
+
+/// Inside the aged tier only the queue order counts; elsewhere the repository's running tickets.
+fn load(ts: &[Ticket], machine: usize, now: Option<u64>, k: usize) -> usize {
+    if tier(&ts[k], now) == 1 {
+        return 0;
+    }
+    (0..ts.len()).filter(|&p| running_at(ts, machine, p) && ts[k].repo.is_some() && ts[p].repo == ts[k].repo).count()
+}
+
+/// Waits, writes a repository, no exclusive ticket at or ahead, and its own limit has room.
+fn has_room(ts: &[Ticket], machine: usize, k: usize) -> bool {
     !ts[k].started && ts[k].repo.is_some() && (0..=k).all(|q| !ts[q].exclusive)
         && running(ts, machine) < limit(machine, ts[k].requested)
 }
 
-fn violations(ts: &[Ticket], machine: usize, now: Option<u64>) -> Vec<&'static str> {
+fn priority_allowed(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool) -> bool {
+    let waiting = (0..ts.len()).any(|k| has_room(ts, machine, k) && tier(&ts[k], now) == 1);
+    if machine >= 2 { priority_running(ts, machine) < machine - 1 } else { !(last && waiting) }
+}
+
+fn candidate(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool, k: usize) -> bool {
+    has_room(ts, machine, k) && (!ts[k].priority || priority_allowed(ts, machine, now, last))
+}
+
+fn key(ts: &[Ticket], machine: usize, now: Option<u64>, k: usize) -> (usize, usize, usize) {
+    (tier(&ts[k], now), load(ts, machine, now, k), k)
+}
+
+fn violations(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool) -> Vec<&'static str> {
     let mut broken = Vec::new();
-    let starts: Vec<usize> = (0..ts.len()).filter(|&i| may_start(ts, i, machine, now)).collect();
+    let starts: Vec<usize> = (0..ts.len()).filter(|&i| may_start(ts, i, machine, now, last)).collect();
     let fair: Vec<usize> = starts.iter().copied().filter(|&i| !ts[i].exclusive && ts[i].repo.is_some()).collect();
     for &i in &starts {
         let t = &ts[i];
@@ -56,27 +86,27 @@ fn violations(ts: &[Ticket], machine: usize, now: Option<u64>) -> Vec<&'static s
         if running(ts, machine) >= limit(machine, ts[i].requested) || ts[i].started {
             broken.push("within_limit");
         }
-        for j in (0..ts.len()).filter(|&j| j != i && candidate(ts, machine, j)) {
-            let (ui, uj) = (is_urgent(&ts[i], now), is_urgent(&ts[j], now));
-            if uj && !ui {
-                broken.push("urgent_first");
+        if ts[i].priority && !priority_allowed(ts, machine, now, last) {
+            broken.push("priority_within_its_share");
+        }
+        for j in (0..ts.len()).filter(|&j| j != i && candidate(ts, machine, now, last, j)) {
+            if key(ts, machine, now, j) < key(ts, machine, now, i) {
+                broken.push("least_key_first");
             }
-            if ui && uj && j < i {
-                broken.push("urgent_in_queue_order");
-            }
-            let (li, lj) = (repo_load(ts, machine, &ts[i]), repo_load(ts, machine, &ts[j]));
-            if !ui && !uj && !(li < lj || (li == lj && i < j)) {
-                broken.push("fewest_running_repository_first");
+        }
+        for a in (0..ts.len()).filter(|&a| a != i && has_room(ts, machine, a) && tier(&ts[a], now) == 1) {
+            if !(ts[i].priority || (tier(&ts[i], now) == 1 && i < a)) {
+                broken.push("an_aged_ticket_is_passed_only_by_priority_or_older_aged");
             }
         }
     }
     if fair.len() > 1 {
         broken.push("one_at_a_time");
     }
-    if (0..ts.len()).any(|j| candidate(ts, machine, j)) && fair.is_empty() {
+    if (0..ts.len()).any(|j| candidate(ts, machine, now, last, j)) && fair.is_empty() {
         broken.push("some_candidate_starts");
     }
-    if !ts.is_empty() && ts[0].exclusive && !may_start(ts, 0, machine, now) {
+    if !ts.is_empty() && ts[0].exclusive && !may_start(ts, 0, machine, now, last) {
         broken.push("head_exclusive_starts");
     }
     broken.sort();
@@ -99,13 +129,14 @@ fn main() {
                 requested: [None, None, Some(0), Some(1), Some(2), Some(9)][rng.below(6) as usize],
                 priority: rng.below(4) == 0,
                 ages: rng.below(10) < 7,
-                enqueued: now - [60, 2 * AGED_TICKS, AGED_TICKS, AGED_TICKS - 1][rng.below(4) as usize],
+                enqueued: now - [60, 2 * AGED, AGED, AGED - 1][rng.below(4) as usize],
             })
             .collect();
-        let now = if rng.below(7) == 0 { None } else { Some(now) };
-        for name in violations(&tickets, machine, now) {
+        let at = if rng.below(7) == 0 { None } else { Some(now) };
+        let last = rng.below(2) == 0;
+        for name in violations(&tickets, machine, at, last) {
             if !first.iter().any(|(known, _)| *known == name) {
-                first.push((name, format!("machine {machine} now {now:?} tickets {tickets:?}")));
+                first.push((name, format!("machine {machine} now {at:?} last {last} tickets {tickets:?}")));
             }
         }
     }
