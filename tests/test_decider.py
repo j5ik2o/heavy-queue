@@ -1,0 +1,286 @@
+"""The resident decider with real processes: the new client, and copies of the Python versions
+that judge themselves (tests/historical/<commit>), in one queue.
+
+Usage: HEAVY_QUEUE_DECIDER=target/release/heavy-queue-decider python3 -m unittest tests/test_decider.py
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CLIENT = ROOT / "client" / "heavy_queue.py"
+DECIDER = Path(os.environ.get("HEAVY_QUEUE_DECIDER") or ROOT / "target" / "release" / "heavy-queue-decider")
+HISTORICAL = ROOT / "tests" / "historical"
+# The rule without aging (c37e905e4 to 11ac39c49), and the current rule before the stall skip.
+WITHOUT_AGING, BEFORE_SKIP = "11ac39c49", "16ea8ef87"
+WORK = (
+    "import os, sys, time\n"
+    "log, name = sys.argv[1], sys.argv[2]\n"
+    "open(log, 'a').write(name + '\\n')\n"
+    "release = os.path.join(os.path.dirname(log), 'release-' + name)\n"
+    "while not os.path.exists(release):\n"
+    "    time.sleep(0.05)\n"
+    "open(os.path.join(os.path.dirname(log), 'done-' + name), 'w').close()\n"
+)
+TIMEOUT = 30.0
+STALL_SECONDS = 10.0
+
+
+def wait_until(condition, timeout: float = TIMEOUT) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out")
+        time.sleep(0.05)
+
+
+class DeciderTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.workspace = Path(temporary.name)
+        self.queue = self.workspace / "queue"
+        self.log = self.workspace / "started.log"
+        self.config = self.workspace / "slots"
+        self.processes: dict[str, subprocess.Popen] = {}
+        self.addCleanup(self.stop_decider)
+        self.addCleanup(self.release_all)
+
+    def env(self, slots: int | None = None) -> dict[str, str]:
+        env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("HEAVY_QUEUE_SLOTS", "HEAVY_QUEUE_HELD", "FRAKTOR_CHECK_PR_SLOTS", "FRAKTOR_CHECK_PR_QUEUE_DIR")
+        }
+        env.update(HEAVY_QUEUE_DIR=str(self.queue), HEAVY_QUEUE_CONFIG=str(self.config), HEAVY_QUEUE_DECIDER=str(DECIDER))
+        if slots is not None:
+            env["HEAVY_QUEUE_SLOTS"] = str(slots)
+        return env
+
+    def set_machine_limit(self, slots: int) -> None:
+        self.config.write_text(f"{slots}\n", encoding="utf-8")
+
+    def repository(self, name: str) -> Path:
+        path = self.workspace / "repos" / name
+        if not path.exists():
+            path.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q"], cwd=path, check=True)
+            subprocess.run(["git", "remote", "add", "origin", f"https://example.invalid/o/{name}.git"], cwd=path, check=True)
+        return path
+
+    def tickets(self) -> list[Path]:
+        return sorted(self.queue.glob("*.ticket")) if self.queue.is_dir() else []
+
+    def start(self, name: str, repo: str = "a", slots: int | None = None, copy: str | None = None) -> subprocess.Popen:
+        """Queue a run of `name` with the new client, or with the historical copy `copy`."""
+        expected = len(self.tickets()) + 1
+        entry = CLIENT if copy is None else HISTORICAL / copy / "check_pr_queue.py"
+        with (self.workspace / f"stderr-{name}").open("w") as stderr:
+            process = subprocess.Popen(
+                [sys.executable, str(entry), "run", "--", sys.executable, "-c", WORK, str(self.log), name],
+                env=self.env(slots), cwd=self.repository(repo), stderr=stderr,
+            )
+        self.processes[name] = process
+        wait_until(lambda: len(self.tickets()) == expected)
+        return process
+
+    def started(self) -> list[str]:
+        return self.log.read_text().split() if self.log.exists() else []
+
+    def release(self, name: str) -> None:
+        (self.workspace / f"release-{name}").touch()
+
+    def release_all(self) -> None:
+        for name, process in self.processes.items():
+            self.release(name)
+        for process in self.processes.values():
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=TIMEOUT)
+
+    def decider_pid(self) -> int | None:
+        lock = self.queue / ".decider.lock"
+        try:
+            handle = lock.open("a")
+        except OSError:
+            return None
+        with handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return int(lock.read_text().strip())
+        return None
+
+    def stop_decider(self) -> None:
+        pid = self.decider_pid()
+        if pid is not None:
+            os.kill(pid, signal.SIGKILL)
+            wait_until(lambda: self.decider_pid() is None)
+
+    def status(self) -> str:
+        return subprocess.run(
+            [str(DECIDER), "status"], env=self.env(), capture_output=True, text=True, timeout=TIMEOUT, check=True,
+        ).stdout
+
+    def decider_pass(self) -> list[str]:
+        return subprocess.run(
+            [str(DECIDER), "pass"], env=self.env(), capture_output=True, text=True, timeout=TIMEOUT, check=True,
+        ).stdout.split()
+
+    def write_ticket(self, number: int, record: dict) -> Path:
+        self.queue.mkdir(exist_ok=True)
+        path = self.queue / f"{number:020d}-{record['pid']}.ticket"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        return path
+
+    def hold(self, path: Path) -> None:
+        handle = path.open("rb")
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        self.addCleanup(handle.close)
+
+    def hold_still(self, seconds: float, expected: list[str]) -> None:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.assertEqual(self.started(), expected)
+            time.sleep(0.1)
+
+    # Tonight's stall: a copy without aging waits for a ticket whose own limit is full, while the
+    # current rule waits for that copy's ticket. Two of three slots stay free.
+
+    def stalled_queue(self, current: str | None) -> None:
+        self.set_machine_limit(3)
+        self.start("r0", repo="a", copy=current)
+        wait_until(lambda: self.started() == ["r0"])
+        self.start("low", repo="c", slots=1, copy=current)
+        self.start("older", repo="b", copy=WITHOUT_AGING)
+        self.start("current", repo="b", copy=current)
+
+    def test_tonights_stall_holds_among_copies_that_judge_themselves(self) -> None:
+        self.stalled_queue(current=BEFORE_SKIP)
+        self.hold_still(2 * STALL_SECONDS, ["r0"])
+
+    def test_tonights_stall_clears_when_the_decider_judges(self) -> None:
+        self.stalled_queue(current=None)
+        began = time.monotonic()
+        wait_until(lambda: "current" in self.started(), timeout=STALL_SECONDS + TIMEOUT)
+        self.assertGreaterEqual(time.monotonic() - began, STALL_SECONDS - 1)
+        self.assertEqual(self.started(), ["r0", "current"])
+        # "low" asked for one slot, so it waits until nothing runs; the older copy still waits for it.
+        self.release("r0")
+        self.release("current")
+        wait_until(lambda: "low" in self.started())
+
+    def test_a_new_ticket_ages_and_waits_for_the_decider(self) -> None:
+        self.set_machine_limit(1)
+        self.start("a")
+        wait_until(lambda: self.started() == ["a"])
+        record = json.loads(self.tickets()[0].read_text())
+        self.assertEqual((record["ages"], record["decider"]), (True, True))
+        self.assertIsNotNone(self.decider_pid())
+
+    def test_a_restarted_decider_keeps_the_running_and_waiting_tickets(self) -> None:
+        self.set_machine_limit(1)
+        self.start("a")
+        wait_until(lambda: self.started() == ["a"])
+        self.start("b")
+        first = self.decider_pid()
+        os.kill(first, signal.SIGKILL)
+        # The waiting client starts a new decider; it finds "a" running from its marker.
+        wait_until(lambda: self.decider_pid() not in (None, first))
+        self.hold_still(2.0, ["a"])
+        self.assertEqual(len(self.tickets()), 2)
+        self.release("a")
+        wait_until(lambda: self.started() == ["a", "b"])
+
+    def test_a_ticket_of_a_killed_owner_is_dropped_and_its_slot_reused(self) -> None:
+        self.set_machine_limit(1)
+        owner = self.start("a")
+        wait_until(lambda: self.started() == ["a"])
+        self.start("b")
+        owner.send_signal(signal.SIGKILL)
+        wait_until(lambda: self.started() == ["a", "b"])
+        self.assertEqual(len(self.tickets()), 1)
+        # The command of a killed owner goes on (docs/design/heavy-queue.md); end it here.
+        self.release("a")
+        wait_until(lambda: (self.workspace / "done-a").exists())
+
+    def test_a_second_decider_exits_at_once(self) -> None:
+        self.set_machine_limit(1)
+        self.start("a")
+        wait_until(lambda: self.decider_pid() is not None)
+        second = subprocess.run([str(DECIDER), "run"], env=self.env(), timeout=TIMEOUT)
+        self.assertEqual(second.returncode, 0)
+
+    def test_status_names_the_decider_and_the_tickets(self) -> None:
+        self.set_machine_limit(1)
+        self.start("a")
+        wait_until(lambda: self.started() == ["a"])
+        self.start("b")
+        listing = self.status()
+        self.assertIn(f"判定役: pid {self.decider_pid()}", listing)
+        self.assertIn("実行中: pid", listing)
+        self.assertIn("順番待ち 1 番目: pid", listing)
+
+    # Ported from the Python copy's tests of its ticket module (oracle/check_pr_queue_test.py).
+
+    def test_positional_tickets_are_rewritten_in_place_under_their_owner_lock(self) -> None:
+        positional = self.write_ticket(1, {"pid": 11, "worktree": "/w", "enqueued": 0, "exclusive": False, "requested": 3})
+        fair = self.write_ticket(2, {"pid": 12, "worktree": "/w", "enqueued": 0, "exclusive": False,
+                                     "requested": None, "repo": "o/r"})
+        before_fair, inode = fair.read_bytes(), positional.stat().st_ino
+        self.hold(positional)
+        self.hold(fair)
+        self.decider_pass()
+        self.assertEqual(positional.stat().st_ino, inode)
+        self.assertEqual(
+            json.loads(positional.read_text(encoding="utf-8")),
+            {"pid": 11, "worktree": "/w", "enqueued": 0, "exclusive": False, "limit": 3},
+        )
+        self.assertEqual(fair.read_bytes(), before_fair)
+
+    def test_the_mixed_copy_deadlock_of_1858_clears_once_positional_tickets_are_marked(self) -> None:
+        self.set_machine_limit(3)
+        for number, record in enumerate([
+            {"pid": 21, "requested": None, "repo": "o/fraktor"},
+            {"pid": 22, "requested": None, "repo": "o/fraktor"},
+            {"pid": 25, "requested": None, "repo": "o/fraktor"},
+            {"pid": 26, "requested": None, "repo": "o/fraktor"},
+            {"pid": 23, "requested": 3},
+            {"pid": 24, "requested": None, "repo": "o/other"},
+        ]):
+            self.hold(self.write_ticket(number, {"worktree": "/w", "enqueued": 0, "exclusive": False, **record}))
+        (self.queue / f"{0:020d}-21.ticket.started").touch()
+        self.decider_pass()
+        listing = self.status()
+        self.assertIn("開始するところ（自分で判定する版の持ち主。", next(l for l in listing.splitlines() if "pid 24 " in l))
+        self.assertEqual(json.loads((self.queue / f"{4:020d}-23.ticket").read_text())["limit"], 3)
+
+    def test_a_marked_positional_ticket_keeps_the_limit_its_owner_waits_by(self) -> None:
+        self.set_machine_limit(2)
+        self.hold(self.write_ticket(1, {"pid": 41, "worktree": "/w", "enqueued": 0, "exclusive": False,
+                                        "requested": 1, "repo": "o/a", "ages": True, "decider": True}))
+        self.hold(self.write_ticket(2, {"pid": 42, "worktree": "/w", "enqueued": 0, "exclusive": False, "requested": 1}))
+        self.assertEqual(self.decider_pass(), [f"{1:020d}-41.ticket"])
+
+    def test_status_shows_when_a_running_ticket_began_apart_from_when_it_queued(self) -> None:
+        ticket = self.write_ticket(1, {"pid": os.getpid(), "worktree": "/marked", "enqueued": 0, "requested": None, "repo": "r"})
+        began = 3 * 3600 + 25 * 60 + 7
+        marker = self.queue / (ticket.name + ".started")
+        marker.touch()
+        os.utime(marker, (began, began))
+        self.hold(ticket)
+        clock = lambda s: time.strftime("%H:%M:%S", time.localtime(s))  # noqa: E731
+        self.assertIn(f"実行中: pid {os.getpid()} /marked（{clock(0)} に並び、{clock(began)} から実行）", self.status())
+
+
+if __name__ == "__main__":
+    unittest.main()

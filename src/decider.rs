@@ -157,7 +157,9 @@ pub fn run(queue: &Queue, idle_exit: Option<Duration>) -> std::io::Result<()> {
             Ok(_) => {}
             Err(e) => eprintln!("heavy-queue-decider: {e}"),
         }
-        if idle_exit.is_some_and(|idle| idle_since.elapsed() >= idle) {
+        // A removed queue directory ends an on-demand decider (a test's temporary queue).
+        let removed = !queue.dir.join(DECIDER_LOCK).exists();
+        if idle_exit.is_some_and(|idle| removed || idle_since.elapsed() >= idle) {
             return Ok(());
         }
         std::thread::sleep(PASS_INTERVAL);

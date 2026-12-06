@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""heavy-queue: run a heavy command only when the machine-wide queue gives it a slot.
+
+Usage:
+    heavy-queue run [--exclusive | --priority <kind>:#<issue>] -- <command> [args...]
+    heavy-queue status
+
+This copy never judges. It writes its ticket, marked "decider": true, holds the ticket's lock
+while it lives, and waits until the resident decider (heavy-queue-decider) creates the
+ticket's started marker. The decider applies the proved rule of src/decide.rs. When no decider
+holds the queue's .decider.lock, this copy starts one. Only the Python 3 standard library.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+SLOTS_ENV = ("HEAVY_QUEUE_SLOTS", "FRAKTOR_CHECK_PR_SLOTS")
+CONFIG_ENV = "HEAVY_QUEUE_CONFIG"
+QUEUE_DIR_ENV = ("HEAVY_QUEUE_DIR", "FRAKTOR_CHECK_PR_QUEUE_DIR")
+HELD_ENV = "HEAVY_QUEUE_HELD"
+DECIDER_ENV = "HEAVY_QUEUE_DECIDER"
+DECIDER_LOCK = ".decider.lock"
+DEFAULT_SLOTS = 3
+POLL_SECONDS = 0.1
+DECIDER_CHECK_SECONDS = 2.0
+REPORT_SECONDS = 60.0
+# A run the decider starts within this long prints nothing, as a run that starts at once always did.
+FIRST_REPORT_SECONDS = 1.0
+# An on-demand decider ends after this long with no ticket; the LaunchAgent's never does.
+IDLE_EXIT_SECONDS = 600
+PRIORITY_REASON = re.compile(r"[^\s:]+:#[0-9]+")
+USAGE = "重い処理をマシン全体の順番待ち（上限は ~/.config/heavy-queue/slots、既定3本、--exclusive は単独、--priority は理由つきで先頭へ）に並べて実行する"
+
+
+def count(raw: str) -> int | None:
+    return int(raw) if raw.isascii() and raw.isdigit() else None
+
+
+def first_set(env: Mapping[str, str], names: Sequence[str]) -> str:
+    return next((env[name] for name in names if env.get(name)), "")
+
+
+def requested_slots(env: Mapping[str, str]) -> int | None:
+    raw = first_set(env, SLOTS_ENV)
+    if not raw:
+        return None
+    slots = count(raw)
+    if slots is None or slots < 1:
+        raise SystemExit(f"error: {SLOTS_ENV[0]} は 1 以上の整数にしてください（{raw!r}）")
+    return slots
+
+
+def config_path(env: Mapping[str, str]) -> Path:
+    explicit = env.get(CONFIG_ENV)
+    return Path(explicit) if explicit else Path(env.get("HOME", "~")).expanduser() / ".config/heavy-queue/slots"
+
+
+def machine_slots(env: Mapping[str, str]) -> int:
+    try:
+        slots = count(config_path(env).read_text(encoding="utf-8").strip())
+    except (OSError, UnicodeError):
+        return DEFAULT_SLOTS
+    return slots if slots is not None and slots >= 1 else DEFAULT_SLOTS
+
+
+def queue_dir(env: Mapping[str, str]) -> Path:
+    explicit = first_set(env, QUEUE_DIR_ENV)
+    return Path(explicit) if explicit else Path(env.get("HOME", "~")).expanduser() / ".cache/fraktor-rs/check-pr-queue"
+
+
+def repository(worktree: str) -> str:
+    """owner/repo of origin, its git common directory, or the path."""
+    def git(*args: str) -> str:
+        try:
+            result = subprocess.run(["git", "-C", worktree, *args], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return result.stdout.strip() if result.returncode == 0 else ""
+
+    url = git("config", "--get", "remote.origin.url")
+    if url:
+        # Only what follows the last "@" of a part, so credentials in the URL never reach the ticket.
+        name = [part.rsplit("@", 1)[-1] for part in url.rstrip("/").removesuffix(".git").replace(":", "/").split("/")]
+        if len(name) >= 2 and name[-1] and name[-2]:
+            return f"{name[-2]}/{name[-1]}".lower()
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    return common or str(Path(worktree).resolve())
+
+
+def started_marker(ticket: Path) -> Path:
+    return ticket.with_name(ticket.name + ".started")
+
+
+def read_ticket(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def clock(seconds: float) -> str:
+    return time.strftime("%H:%M:%S", time.localtime(seconds))
+
+
+def describe(path: Path) -> str:
+    data = read_ticket(path) or {}
+    try:
+        enqueued = clock(float(data.get("enqueued", 0)))
+    except (TypeError, ValueError):
+        enqueued = "?"
+    priority = data.get("priority") if isinstance(data.get("priority"), str) else None
+    mark = " [独占]" if data.get("exclusive") else f" [優先 {priority}]" if priority else ""
+    state = "に並び、実行中" if started_marker(path).exists() else "から"
+    return f"pid {data.get('pid', '?')} {data.get('worktree', '?')}{mark}（{enqueued} {state}）"
+
+
+def ticket_paths(directory: Path) -> list[Path]:
+    return sorted(directory.glob("*.ticket"))
+
+
+def enqueue(
+    directory: Path, worktree: str, exclusive: bool, requested: int | None, repo: str, priority: str | None,
+) -> tuple[Path, object]:
+    """Create a locked ticket, named above the queue-wide counter and every ticket present."""
+    directory.mkdir(parents=True, exist_ok=True)
+    pid = os.getpid()
+    with os.fdopen(os.open(directory / ".sequence", os.O_RDWR | os.O_CREAT, 0o644), "r+") as sequence:
+        fcntl.flock(sequence, fcntl.LOCK_EX)
+        counted = sequence.read().strip()
+        numbers = [count(path.name.split("-", 1)[0]) for path in ticket_paths(directory)]
+        number = max([count(counted) or 0, *(n for n in numbers if n is not None)]) + 1
+        sequence.seek(0)
+        sequence.truncate()
+        sequence.write(str(number))
+        sequence.flush()
+        name = f"{number:020d}-{pid}.ticket"
+        staging = directory / f".{name}.tmp"
+        handle = staging.open("w", encoding="utf-8")
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        record = {
+            "pid": pid, "worktree": worktree, "enqueued": time.time(), "exclusive": exclusive,
+            "requested": requested, "repo": repo, "priority": priority, "ages": True, "decider": True,
+        }
+        json.dump(record, handle)
+        handle.flush()
+        staging.rename(directory / name)
+    return directory / name, handle
+
+
+def held_ticket(held: str, directory: Path) -> dict | None:
+    """The parent's ticket named by HEAVY_QUEUE_HELD while its owner still holds it."""
+    path = Path(held) if held else None
+    if path is None or path.parent != directory:
+        return None
+    try:
+        handle = path.open("rb")
+    except OSError:
+        return None
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return read_ticket(path) or {}
+    return None
+
+
+def decider_binary(env: Mapping[str, str]) -> str:
+    explicit = env.get(DECIDER_ENV)
+    if explicit:
+        return explicit
+    beside = Path(__file__).resolve().parent / "heavy-queue-decider"
+    return shutil.which("heavy-queue-decider") or str(beside)
+
+
+def decider_alive(directory: Path) -> bool:
+    try:
+        handle = (directory / DECIDER_LOCK).open("a")
+    except OSError:
+        return False
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def start_decider(directory: Path, env: Mapping[str, str]) -> None:
+    """Start a decider for this queue; if another wins the lock first, this one exits at once."""
+    log = (directory / ".decider.log").open("a")
+    with log:
+        subprocess.Popen(
+            [decider_binary(env), "run", "--idle-exit", str(IDLE_EXIT_SECONDS)],
+            env={**env, QUEUE_DIR_ENV[0]: str(directory)}, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            start_new_session=True,
+        )
+
+
+def wait_for_slot(directory: Path, path: Path, requested: int | None, env: Mapping[str, str]) -> None:
+    """Wait until the decider creates this ticket's started marker."""
+    waited_since = time.monotonic()
+    reported = None
+    last_report = 0.0
+    decider_checked = -DECIDER_CHECK_SECONDS
+    while not started_marker(path).exists():
+        if not path.exists():
+            raise SystemExit("error: heavy-queue の順番待ちの札が消えました")
+        now = time.monotonic()
+        if now - decider_checked >= DECIDER_CHECK_SECONDS:
+            decider_checked = now
+            if not decider_alive(directory):
+                start_decider(directory, env)
+        names = [p.name for p in ticket_paths(directory)]
+        position = names.index(path.name) if path.name in names else 0
+        limit = machine_slots(env) if requested is None else min(machine_slots(env), requested)
+        state = (position, limit, tuple(names[:position]))
+        if now - waited_since < FIRST_REPORT_SECONDS:
+            pass
+        elif state != reported or now - last_report >= REPORT_SECONDS:
+            ahead = "、".join(describe(directory / name) for name in names[:position])
+            print(
+                f"heavy-queue: 順番待ち（前に {position} 本、同時実行の上限 {limit}、"
+                f"{config_path(env)} で変更可）。前の札: {ahead}",
+                file=sys.stderr,
+            )
+            reported = state
+            last_report = now
+        time.sleep(POLL_SECONDS)
+    if reported is not None:
+        waited = int(time.monotonic() - waited_since)
+        print(f"heavy-queue: 順番が来ました（待ち {waited // 60} 分 {waited % 60} 秒）", file=sys.stderr)
+
+
+def run(command: list[str], exclusive: bool, env: Mapping[str, str], priority: str | None = None) -> int:
+    requested = requested_slots(env)
+    directory = queue_dir(env).resolve()
+    parent = held_ticket(env.get(HELD_ENV, ""), directory)
+    if parent is not None:
+        if exclusive and not parent.get("exclusive"):
+            raise SystemExit(
+                "error: heavy-queue run --exclusive は通常の枠の中からは走らせられません。"
+                "外側の heavy-queue run に --exclusive を付けてください",
+            )
+        os.execvp(command[0], command)
+    path, handle = enqueue(directory, os.getcwd(), exclusive, requested, repository(os.getcwd()), priority)
+    try:
+        wait_for_slot(directory, path, requested, env)
+        child = subprocess.Popen(command, env={**env, HELD_ENV: str(path)})
+        forward = lambda signum, _frame: child.send_signal(signum)  # noqa: E731
+        signal.signal(signal.SIGTERM, forward)
+        signal.signal(signal.SIGHUP, forward)
+        while True:
+            try:
+                code = child.wait()
+                return 128 - code if code < 0 else code
+            except KeyboardInterrupt:
+                continue
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        path.unlink(missing_ok=True)
+        started_marker(path).unlink(missing_ok=True)
+        handle.close()
+
+
+def status(env: Mapping[str, str]) -> int:
+    binary = decider_binary(env)
+    try:
+        return subprocess.run([binary, "status"], env=dict(env)).returncode
+    except OSError as error:
+        raise SystemExit(f"error: heavy-queue-decider を起動できません（{binary}: {error}）") from error
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="heavy-queue", description=USAGE)
+    subcommands = parser.add_subparsers(dest="action", required=True)
+    run_parser = subcommands.add_parser("run", help="順番が来たらコマンドを実行する")
+    run_parser.add_argument("--exclusive", action="store_true", help="ほかに何も走っていないときに単独で実行する（計測・ベンチ用）")
+    run_parser.add_argument(
+        "--priority", metavar="<種類>:#<番号>",
+        help="普通の札より先に始める。理由を書く（例：bug:#1510）。status に出る",
+    )
+    run_parser.add_argument("command", nargs=argparse.REMAINDER)
+    subcommands.add_parser("status", help="実行中と順番待ちの札を表示する")
+    args = parser.parse_args()
+    if args.action == "status":
+        return status(os.environ)
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        parser.error("run にはコマンドが要ります")
+    if args.priority is not None and not PRIORITY_REASON.fullmatch(args.priority):
+        parser.error("--priority には理由を <種類>:#<番号> の形で書きます（例：bug:#1510）")
+    if args.priority is not None and args.exclusive:
+        parser.error("--priority と --exclusive は併用できません")
+    return run(command, args.exclusive, os.environ, args.priority)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

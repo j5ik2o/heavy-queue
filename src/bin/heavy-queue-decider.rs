@@ -1,4 +1,4 @@
-//! heavy-queue-decider run [--idle-exit <seconds>] | status
+//! heavy-queue-decider run [--idle-exit <seconds>] | status | pass
 //!
 //! The queue directory and the limit file come from the same variables as heavy-queue's.
 
@@ -20,8 +20,15 @@ fn main() {
             }
         }
         Some("status") => println!("{}", decider::status(&queue)),
+        Some("pass") => match decider::Decider::default().pass(&queue) {
+            Ok(pass) => pass.granted.iter().for_each(|name| println!("{name}")),
+            Err(e) => {
+                eprintln!("heavy-queue-decider: {e}");
+                std::process::exit(1);
+            }
+        },
         _ => {
-            eprintln!("usage: heavy-queue-decider run [--idle-exit <seconds>] | status");
+            eprintln!("usage: heavy-queue-decider run [--idle-exit <seconds>] | status | pass");
             std::process::exit(2);
         }
     }
