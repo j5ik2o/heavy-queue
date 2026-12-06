@@ -1,0 +1,154 @@
+#!/bin/bash
+# heavy-queue-remote-check: run fraktor-rs's scripts/check_pr.sh for the HEAD of a
+# worktree in a throwaway container on a Spark host, and fall back to the Mac's
+# heavy-queue when that is not possible.
+#
+# Usage (from a worktree, or with --repo):
+#   heavy-queue-remote-check [--repo DIR] [--priority <kind>:#<issue>] [check_pr.sh args...]
+#   heavy-queue-remote-check status
+#
+# The Mac side waits in its own heavy-queue list (HEAVY_QUEUE_DIR below, limit =
+# the sum of the hosts' slots), so a remote run never holds a slot of the Mac's
+# list. Only committed history is sent: the commits of HEAD that origin/main does
+# not have, as a git bundle over ssh stdin. Nothing else (no folders, keys, tokens
+# or the Docker socket) reaches the container.
+#
+# Falls back to the Mac (heavy-queue run -- check_pr.sh, with FRAKTOR_CHECK_PR_LOCAL=1)
+# and logs why, when: the worktree has uncommitted or untracked files, no host
+# answers ssh, every host is busy, low on memory, missing the image or without
+# its inference container, or the run ended without the result line (ssh cut,
+# memory floor, setup failure, OOM kill). A result line from check_pr.sh is final:
+# a failing check is never rerun on the Mac.
+#
+# Config: ~/.config/heavy-queue-remote-check/hosts, one host per line:
+#   <ssh host> <slots> <volume yes|no>
+# Log of decisions: ~/.local/state/heavy-queue-remote-check/events.log
+# Output of each run: ~/.cache/fraktor-rs/check-pr-logs/<time>-<worktree>-remote-<pid>.log
+set -uo pipefail
+unset CDPATH
+
+self_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
+config_dir="${HQRC_CONFIG_DIR:-$HOME/.config/heavy-queue-remote-check}"
+state_dir="${HQRC_STATE_DIR:-$HOME/.local/state/heavy-queue-remote-check}"
+queue_dir="${HQRC_QUEUE_DIR:-$HOME/.cache/heavy-queue-remote-check/queue}"
+log_dir="${FRAKTOR_CHECK_PR_LOG_DIR:-$HOME/.cache/fraktor-rs/check-pr-logs}"
+image="${HQRC_IMAGE:-heavy-queue-remote-check:$(cat "$self_dir/IMAGE_TAG" 2>/dev/null || echo missing)}"
+mem_gib="${HQRC_MEMORY_GIB:-6}"
+floor_gib="${HQRC_FLOOR_GIB:-6}"
+cpus="${HQRC_CPUS:-4}"
+jobs="${FRAKTOR_JOBS:-2}"
+limit_s="${HQRC_TIMEOUT_S:-3600}"
+ssh_opts=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+mkdir -p "$state_dir" "$queue_dir" "$log_dir"
+
+event() { echo "$(date -u +%FT%TZ) pid=$$ $*" >> "$state_dir/events.log"; echo "heavy-queue-remote-check: $*" >&2; }
+
+hosts() { # prints "host slots volume" lines
+  grep -Ev '^[[:space:]]*(#|$)' "$config_dir/hosts" 2>/dev/null
+}
+
+total_slots() { hosts | awk '{s+=$2} END{print s+0}'; }
+
+if [ "${1:-}" = status ]; then
+  HEAVY_QUEUE_DIR="$queue_dir" HEAVY_QUEUE_CONFIG="$config_dir/slots" heavy-queue status
+  while read -r h _ _; do
+    ssh -n "${ssh_opts[@]}" "$h" "awk '/^MemAvailable/{printf \"$h MemAvailable %dGiB, \", \$2/1048576}' /proc/meminfo; docker ps --filter label=heavy-queue-remote-check --format '{{.Names}} {{.RunningFor}}' | tr '\n' ' '; echo" 2>/dev/null || echo "$h: ssh failed"
+  done < <(hosts)
+  exit 0
+fi
+
+repo="" priority=()
+args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo) repo=$2; shift 2 ;;
+    --priority) priority=(--priority "$2"); shift 2 ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+repo="$(cd "${repo:-.}" && git rev-parse --show-toplevel)" || exit 2
+cd "$repo" || exit 2
+
+run_on_mac() {
+  # Inside the dispatch step we hold the remote ticket: hand the reason back instead.
+  if [ -n "${HQRC_DISPATCH:-}" ]; then echo "$1" > "$HQRC_DISPATCH"; exit 0; fi
+  event "fallback repo=$repo reason=$1"
+  # The remote ticket is released by now; run as the Mac always has, in its list.
+  # FRAKTOR_CHECK_PR_QUEUED=1 keeps check_pr.sh (any version) from queueing again.
+  unset HEAVY_QUEUE_DIR HEAVY_QUEUE_CONFIG HEAVY_QUEUE_SLOTS HQRC_DISPATCH
+  exec heavy-queue run "${priority[@]+"${priority[@]}"}" -- env FRAKTOR_CHECK_PR_LOCAL=1 FRAKTOR_CHECK_PR_QUEUED=1 \
+    bash "$repo/scripts/check_pr.sh" "${args[@]+"${args[@]}"}"
+}
+
+[ "${FRAKTOR_CHECK_PR_LOCAL:-}" = 1 ] && run_on_mac "FRAKTOR_CHECK_PR_LOCAL=1"
+[ -s "$config_dir/hosts" ] || run_on_mac "no hosts in $config_dir/hosts"
+[ -z "$(git status --porcelain --untracked-files=normal)" ] || run_on_mac "uncommitted or untracked files (only commits are sent)"
+origin_url="$(git remote get-url origin)"
+case "$origin_url" in
+  git@github.com:*) clone_url="https://github.com/${origin_url#git@github.com:}" ;;
+  https://github.com/*) clone_url="https://github.com/${origin_url#https://*github.com/}" ;;
+  *) run_on_mac "origin $origin_url is not a GitHub repository" ;;
+esac
+base="$(git rev-parse origin/main)" || run_on_mac "no origin/main"
+head="$(git rev-parse HEAD)"
+git merge-base --is-ancestor "$base" "$head" 2>/dev/null || base="$(git merge-base origin/main HEAD)" || run_on_mac "HEAD shares no history with origin/main"
+
+if [ -z "${HQRC_DISPATCH:-}" ]; then
+  # Wait in the remote list, then come back here to dispatch while holding it.
+  printf '%s\n' "$(total_slots)" > "$config_dir/slots"
+  result="$(mktemp "$state_dir/result.XXXXXX")"
+  env -u HEAVY_QUEUE_HELD HEAVY_QUEUE_DIR="$queue_dir" HEAVY_QUEUE_CONFIG="$config_dir/slots" \
+    HQRC_DISPATCH="$result" heavy-queue run "${priority[@]+"${priority[@]}"}" -- \
+    "$self_dir/heavy-queue-remote-check" --repo "$repo" "${args[@]+"${args[@]}"}"
+  rc=$?
+  reason="$(cat "$result" 2>/dev/null)"; rm -f "$result"
+  if [ -n "$reason" ]; then
+    run_on_mac "$reason"
+  fi
+  exit "$rc"
+fi
+
+# Dispatch: we hold a ticket of the remote list. Order hosts by free memory.
+fail() { echo "$1" > "$HQRC_DISPATCH"; exit 0; }
+candidates=()
+reasons=()
+while read -r h slots volume; do
+  a="$(ssh -n "${ssh_opts[@]}" "$h" "awk '/^MemAvailable/{printf \"%d\", \$2/1048576}' /proc/meminfo" 2>/dev/null)"
+  if [ -z "$a" ]; then reasons+=("$h:ssh"); continue; fi
+  if [ "$a" -lt $((mem_gib + floor_gib)) ]; then reasons+=("$h:mem=${a}GiB"); continue; fi
+  candidates+=("$a $h $slots $volume")
+done < <(hosts)
+[ "${#candidates[@]}" -gt 0 ] || fail "no host available (${reasons[*]})"
+
+bundle="$(mktemp "$state_dir/bundle.XXXXXX")"
+trap 'rm -f "$bundle"' EXIT
+if [ "$head" = "$base" ]; then
+  : > "$bundle"
+else
+  git bundle create -q "$bundle" "^$base" HEAD 2>/dev/null || fail "git bundle failed"
+fi
+entry="$(cat "$self_dir/spark-entry.sh")"
+log_file="$log_dir/$(date +%Y%m%d-%H%M%S)-$(basename "$repo")-remote-$$.log"
+
+while read -r a h slots volume; do
+  event "start repo=$repo head=${head:0:9} base=${base:0:9} host=$h mem=${a}GiB log=$log_file"
+  t0=$SECONDS
+  # shellcheck disable=SC2029  # the command line is built here on purpose
+  ssh "${ssh_opts[@]}" "$h" "bash -c $(printf '%q' "$entry") spark-entry $slots $volume $mem_gib $floor_gib $cpus $limit_s $image $jobs -- $(printf '%q ' "$clone_url" "$base" "$head" "${args[@]+"${args[@]}"}")" \
+    < "$bundle" 2>&1 | tee -a "$log_file"
+  rc=${PIPESTATUS[0]}
+  line="$(grep -a '^heavy-queue-remote-check: \(exit\|setup\) ' "$log_file" | tail -1)"
+  case "$line" in
+    "heavy-queue-remote-check: exit "*)
+      code="${line##* }"
+      event "done repo=$repo host=$h exit=$code wall=$((SECONDS - t0))s log=$log_file"
+      exit "$code" ;;
+  esac
+  case "$rc" in
+    75|76|77|78) reasons+=("$h:rc=$rc"); event "skip host=$h rc=$rc"; continue ;;
+    79) fail "memory floor on $h after $((SECONDS - t0))s" ;;
+    255) fail "ssh to $h cut after $((SECONDS - t0))s" ;;
+    *) fail "no result line from $h (rc=$rc, ${line:-none}) after $((SECONDS - t0))s" ;;
+  esac
+done < <(printf '%s\n' "${candidates[@]}" | sort -rn)
+fail "every host refused (${reasons[*]})"
