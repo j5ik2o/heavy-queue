@@ -1,0 +1,101 @@
+"""Compare the Rust decision with the pinned Python rule on random queues, at every index.
+
+Usage: python3 -I parity/parity.py <decide-cases binary> [cases per generator]
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import random
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ORACLE = ROOT / "oracle"
+INSTALLED = Path.home() / ".local/lib/heavy-queue/check_pr_queue_rules.py"
+sys.path.insert(0, str(ORACLE))
+
+import check_pr_queue_rules as rules  # noqa: E402
+from check_pr_queue_test import mixed_queues  # noqa: E402
+
+REAL_NOW = 1_796_567_479.233888
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def pinned() -> None:
+    expected = (ORACLE / "check_pr_queue_rules.py.sha256").read_text().strip()
+    got = sha256(ORACLE / "check_pr_queue_rules.py")
+    assert got == expected, f"oracle snapshot changed: {got}"
+    installed = sha256(INSTALLED)
+    assert installed == expected, f"{INSTALLED} drifted from the snapshot ({installed}); re-pin before comparing"
+
+
+def broad_queues(count: int, seed: int):
+    """Exclusive tickets, requests 0, -1 and above the limit, now=None, four repositories, empty
+    priorities, and waits within a millisecond of AGED_SECONDS on present-day clock values."""
+    chooser = random.Random(seed)
+    edges = (0.0, 2.0 ** -22, -(2.0 ** -22), 0.0005, -0.0005, 0.001, -0.001)
+    for _ in range(count):
+        now = REAL_NOW + chooser.random() * 1000
+        tickets = []
+        for position in range(chooser.randint(1, 10)):
+            waited = chooser.choice((
+                60.0, 2 * rules.AGED_SECONDS, rules.AGED_SECONDS + chooser.choice(edges), -5.0,
+                chooser.random() * 2 * rules.AGED_SECONDS,
+            ))
+            repo = chooser.choice((None, "o/a", "o/b", "o/c", "github.com:x/y"))
+            tickets.append(rules.Ticket(
+                f"{position:02d}", 1, "/w", now - waited,
+                exclusive=chooser.random() < 0.1,
+                requested=chooser.choice((None, None, None, 0, 1, 2, 9, -1)),
+                legacy=False,
+                started=chooser.random() < 0.3,
+                repo=repo,
+                priority=chooser.choice((None, None, None, "bug:#1", "")),
+                ages=chooser.random() < 0.7,
+            ))
+        yield tickets, chooser.randint(0, 6), None if chooser.random() < 0.15 else now
+
+
+def text(value: str | None) -> str:
+    return "-" if value is None else "x" + value.encode().hex()
+
+
+def line(tickets, machine: int, now: float | None) -> str:
+    fields = [str(machine), "-" if now is None else repr(now), str(len(tickets))]
+    for t in tickets:
+        fields += [
+            str(int(t.exclusive)), str(int(t.started)), text(t.repo),
+            "-" if t.requested is None else str(t.requested), text(t.priority), str(int(t.ages)), repr(t.enqueued),
+        ]
+    return " ".join(fields)
+
+
+def main() -> int:
+    pinned()
+    binary, count = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 20000
+    cases = [("mixed_queues", c) for c in mixed_queues(rules, 3000, seed=1504)]
+    for seed in range(5):
+        cases += [(f"broad:{seed}", c) for c in broad_queues(count, seed)]
+    expected = [
+        " ".join("1" if rules.may_start(t, i, m, now) else "0" for i in range(len(t))) for _, (t, m, now) in cases
+    ]
+    feed = "\n".join(line(*case) for _, case in cases) + "\n"
+    got = subprocess.run([binary], input=feed, capture_output=True, text=True, check=True).stdout.splitlines()
+    assert len(got) == len(cases), (len(got), len(cases))
+    mismatches = [(name, case, e, g) for (name, case), e, g in zip(cases, expected, got) if e != g]
+    starts = sum(e.count("1") for e in expected)
+    indices = sum(len(t) for _, (t, _, _) in cases)
+    print(f"cases {len(cases)} indices {indices} starts {starts} mismatches {len(mismatches)}")
+    for name, case, e, g in mismatches[:5]:
+        print(f"{name}: python {e} rust {g}\n  {line(*case)}")
+    return 1 if mismatches else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
