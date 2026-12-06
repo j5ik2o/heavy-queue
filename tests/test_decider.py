@@ -130,7 +130,9 @@ class DeciderTest(unittest.TestCase):
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                return int(lock.read_text().strip())
+                # The holder truncates the file before it writes its pid.
+                text = lock.read_text().strip()
+                return int(text) if text else -1
         return None
 
     def stop_decider(self) -> None:
