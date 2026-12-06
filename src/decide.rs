@@ -171,6 +171,15 @@ pub fn priority_allowed(machine: usize, priority_running: usize, last_priority: 
     }
 }
 
+/// A priority ticket competes only when priority tickets may take a slot; the others always do.
+pub fn eligible(level: usize, allowed: bool) -> bool {
+    if level == TIER_PRIORITY {
+        allowed
+    } else {
+        true
+    }
+}
+
 /// What the order compares inside a tier: the running tickets of the repository, except in the
 /// aged tier, which goes by queue order alone, so that no aged ticket waits forever.
 pub fn load(tickets: &[Ticket], machine: usize, level: usize, repo: usize) -> usize {
@@ -197,7 +206,7 @@ pub fn chosen(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usi
             match ticket.repo {
                 Some(repo) => {
                     let level = tier(ticket, now);
-                    if level != TIER_PRIORITY || allowed {
+                    if eligible(level, allowed) {
                         let count = load(tickets, machine, level, repo);
                         let better = match best {
                             None => true,

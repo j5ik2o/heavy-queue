@@ -45,17 +45,45 @@ theorem aged_ticks : decide.AGED_TICKS ⦃ x => x.val = AGED ⦄ := by
   simp only [x_post, i_post, AGED, Nat.shiftLeft_eq]
   scalar_tac
 
--- `is_urgent`: priority, or aged with `now` known and `enqueued + AGED ≤ now`.
+-- `is_aged`: the owner ages the ticket, `now` is known and `enqueued + AGED ≤ now`.
 @[step]
-theorem is_urgent_spec (t : Ticket) (now : Option U64) :
-    decide.is_urgent t now ⦃ b => b = urgent now t ⦄ := by
-  unfold decide.is_urgent urgent
-  cases hp : t.priority <;> cases ha : t.ages <;> cases now <;> simp
+theorem is_aged_spec (t : Ticket) (now : Option U64) :
+    decide.is_aged t now ⦃ b => b = aged now t ⦄ := by
+  unfold decide.is_aged aged
+  cases ha : t.ages <;> cases now <;> simp
   rename_i n
   split
   · step*
   · simp only [WP.spec_ok, false_eq_decide_iff, not_le]
     scalar_tac
+
+theorem tier_priority_val : decide.TIER_PRIORITY.val = 0 := by
+  unfold decide.TIER_PRIORITY
+  rfl
+
+theorem tier_aged_val : decide.TIER_AGED.val = 1 := by
+  unfold decide.TIER_AGED
+  rfl
+
+theorem tier_other_val : decide.TIER_OTHER.val = 2 := by
+  unfold decide.TIER_OTHER
+  rfl
+
+-- `tier`: 0 for priority, 1 for aged, 2 for the rest.
+@[step]
+theorem tier_spec (t : Ticket) (now : Option U64) :
+    decide.tier t now ⦃ x => x.val = tierOf now t ⦄ := by
+  unfold decide.tier tierOf
+  split
+  · rename_i hp
+    simp [hp, tier_priority_val]
+  · rename_i hp
+    step with is_aged_spec as ⟨b, hb⟩
+    split
+    · rename_i hb'
+      simp [hp, ← hb, hb', tier_aged_val]
+    · rename_i hb'
+      simp [hp, ← hb, hb', tier_other_val]
 
 theorem get_bang (ts : List Ticket) (i : Nat) (h : i < ts.length) : ts[i]! = ts[i] := by
   simp [h]
@@ -223,61 +251,262 @@ theorem exclusive_before_spec (tickets : Slice Ticket) (index : Usize) (hi : ind
   unfold decide.exclusive_before
   exact exclusive_before_loop_spec tickets index 0#usize hi (by simp) (by simp)
 
-/-! ## The loop of `chosen`
+/-! ## Priority tickets running, and tickets that waited AGED with room -/
 
-Informal proof. The loop walks the queue and keeps the best candidate so far: the one with the
-least (rank, position). It stops at the first exclusive ticket, past which no ticket is a
-candidate, or at the end. The invariant `ChosenInv` says that no exclusive ticket was passed, and
-that the kept ticket (if any) is a candidate whose rank is the kept `(urgent, count)` and that
-comes no later than every candidate seen. Each step skips the ticket (`inv_skip`), takes it when
-its rank is smaller (`inv_take`), or keeps the best (`inv_keep`). -/
+theorem priorityFrom_at (machine : Usize) (ts : List Ticket) (p : Nat) (h : p < ts.length) :
+    priorityFrom machine ts p =
+      (if isRunning machine p ts[p] && ts[p].priority then 1 else 0) + priorityFrom machine ts (p + 1) := by
+  rw [priorityFrom]
+  simp [h]
 
-def keptRank (bu : Bool) (bc : Usize) : Nat := if bu then 0 else 1 + bc.val
+theorem priorityFrom_end (machine : Usize) (ts : List Ticket) (p : Nat) (h : ts.length ≤ p) :
+    priorityFrom machine ts p = 0 := by
+  rw [priorityFrom]
+  simp only [show ¬ p < ts.length by scalar_tac, ↓reduceDIte]
 
-def ChosenInv (machine : Usize) (now : Option U64) (ts : List Ticket) (run : Nat)
-    (best : Option Usize) (bu : Bool) (bc : Usize) (q : Nat) : Prop :=
-  q ≤ ts.length ∧ (∀ r < q, ts[r]!.exclusive = false) ∧
-  match best with
-  | none => ∀ k < q, ¬ candidate machine ts run k
-  | some b => b.val < q ∧ candidate machine ts run b.val ∧
-      rank machine now ts b.val = keptRank bu bc ∧
-      ∀ k < q, candidate machine ts run k → before machine now ts b.val k
+/- `priority_running_loop`: as `running_count_loop`, counting only running priority tickets. -/
+theorem priority_running_loop_spec (tickets : Slice Ticket) (machine count position : Usize)
+    (hp : position.val ≤ tickets.length) (hc : count.val ≤ position.val) :
+    decide.priority_running_loop tickets machine count position
+      ⦃ r => r.val = count.val + priorityFrom machine tickets.val position.val ⦄ := by
+  unfold decide.priority_running_loop
+  dsimp only
+  split
+  · have hql : position.val < tickets.length := by scalar_tac
+    have hrun := priorityFrom_at machine tickets.val position.val hql
+    step with Slice.index_usize_spec as ⟨t, ht⟩
+    step with is_running_spec as ⟨b, hb⟩
+    rw [← ht, ← hb] at hrun
+    have hstep : (if b = true then (if t.priority = true then count + 1#usize else ok count) else ok count)
+        ⦃ c => c.val = count.val + (if b && t.priority then 1 else 0) ⦄ := by
+      split
+      · rename_i hbt
+        split
+        · rename_i hpt
+          step*
+        · rename_i hpt
+          simp [hbt, hpt]
+      · rename_i hbf
+        simp only [Bool.not_eq_true] at hbf
+        simp [hbf]
+    step with hstep as ⟨count1, hcount1⟩
+    have hm : (if (b && t.priority) = true then 1 else 0) ≤ 1 := by split <;> simp
+    generalize (if (b && t.priority) = true then 1 else 0) = m at hrun hcount1 hm
+    step*
+  · rw [priorityFrom_end _ _ _ (by scalar_tac)]
+    simp
+termination_by tickets.length - position.val
+decreasing_by all_goals scalar_tac
 
-def ChosenPost (machine : Usize) (now : Option U64) (ts : List Ticket) (run : Nat)
-    (o : Option Usize) : Prop :=
-  match o with
-  | none => ∀ k, ¬ candidate machine ts run k
-  | some b => candidate machine ts run b.val ∧
-      ∀ k, candidate machine ts run k → before machine now ts b.val k
+@[step]
+theorem priority_running_spec (tickets : Slice Ticket) (machine : Usize) :
+    decide.priority_running tickets machine ⦃ r => r.val = priorityRunning machine tickets.val ⦄ := by
+  unfold decide.priority_running priorityRunning
+  refine WP.spec_mono (priority_running_loop_spec tickets machine 0#usize 0#usize (by simp) (by simp)) ?_
+  intro r hr
+  simpa using hr
 
-section
-variable {machine : Usize} {now : Option U64} {ts : List Ticket} {run : Nat}
+-- `has_room`: waiting, room under its own limit, and a repository.
+@[step]
+theorem has_room_spec (t : Ticket) (machine running : Usize) :
+    decide.has_room t machine running
+      ⦃ b => b = true ↔ (t.started = false ∧ running.val < lim machine t ∧ t.repo.isSome) ⦄ := by
+  unfold decide.has_room
+  split
+  · rename_i hs
+    simp [hs]
+  · rename_i hs
+    step with limit_spec as ⟨l, hl⟩
+    have hl' : l.val = lim machine t := hl
+    split
+    · rename_i hge
+      simp only [WP.spec_ok, Bool.false_eq_true, false_iff, not_and]
+      intro _ hlt
+      scalar_tac
+    · rename_i hlt
+      have hroom : running.val < lim machine t := by scalar_tac
+      cases hr : t.repo <;> simp [hs, hroom]
 
-theorem candidate_before_exclusive {k q : Nat} (hc : candidate machine ts run k)
-    (hx : ts[q]!.exclusive = true) : k < q := by
-  rcases Nat.lt_or_ge k q with h | h
-  · exact h
-  · have := hc.2.2.2.1 q h
-    rw [this] at hx
-    exact absurd hx Bool.false_ne_true
-
-theorem candidate_at {q : Nat} (hno : ∀ r < q, ts[r]!.exclusive = false)
-    (hx : ts[q]!.exclusive = false) (hql : q < ts.length) :
-    candidate machine ts run q ↔
-      (ts[q]!.started = false ∧ ts[q]!.repo.isSome ∧ run < lim machine ts[q]!) := by
-  unfold candidate
+theorem hasRoom_at {machine : Usize} {ts : List Ticket} {run q : Nat}
+    (hno : ∀ r < q, ts[r]!.exclusive = false) (hx : ts[q]!.exclusive = false) (hql : q < ts.length) :
+    hasRoom machine ts run q ↔ (ts[q]!.started = false ∧ run < lim machine ts[q]! ∧ ts[q]!.repo.isSome) := by
+  unfold hasRoom
   constructor
   · rintro ⟨_, hs, hr, _, hl⟩
-    exact ⟨hs, hr, hl⟩
-  · rintro ⟨hs, hr, hl⟩
+    exact ⟨hs, hl, hr⟩
+  · rintro ⟨hs, hl, hr⟩
     refine ⟨hql, hs, hr, ?_, hl⟩
     intro r hr'
     exact no_exclusive_succ hno hx r (by scalar_tac)
 
-theorem inv_skip {best : Option Usize} {bu : Bool} {bc : Usize} {q : Nat}
-    (hinv : ChosenInv machine now ts run best bu bc q) (hql : q < ts.length)
-    (hx : ts[q]!.exclusive = false) (hnc : ¬ candidate machine ts run q) :
-    ChosenInv machine now ts run best bu bc (q + 1) := by
+theorem hasRoom_before_exclusive {machine : Usize} {ts : List Ticket} {run k q : Nat}
+    (hk : hasRoom machine ts run k) (hx : ts[q]!.exclusive = true) : k < q := by
+  rcases Nat.lt_or_ge k q with h | h
+  · exact h
+  · have := hk.2.2.2.1 q h
+    rw [this] at hx
+    exact absurd hx Bool.false_ne_true
+
+/- `aged_waiting_loop`: it answers true at the first ticket with room that waited AGED, and false at
+an exclusive ticket or the end. With none such before `position`, true means one exists. -/
+theorem aged_waiting_loop_spec (tickets : Slice Ticket) (machine : Usize) (now : Option U64)
+    (running position : Usize) (hp : position.val ≤ tickets.length)
+    (hno : ∀ q < position.val, tickets.val[q]!.exclusive = false)
+    (hnone : ∀ q < position.val,
+      ¬ (hasRoom machine tickets.val running.val q ∧ tierOf now tickets.val[q]! = 1)) :
+    decide.aged_waiting_loop tickets machine now running position
+      ⦃ b => b = true ↔ agedWaiting machine now tickets.val running.val ⦄ := by
+  unfold decide.aged_waiting_loop
+  dsimp only
+  split
+  · have hql : position.val < tickets.length := by scalar_tac
+    step with Slice.index_usize_spec as ⟨t, ht⟩
+    have hget : tickets.val[position.val]! = t := by rw [get_bang _ _ hql, ht]
+    split
+    · rename_i hx
+      have hx' : tickets.val[position.val]!.exclusive = true := by rw [hget]; exact hx
+      simp only [WP.spec_ok, Bool.false_eq_true, false_iff]
+      rintro ⟨k, hk, htk⟩
+      exact hnone k (hasRoom_before_exclusive hk hx') ⟨hk, htk⟩
+    · rename_i hx
+      have hx' : tickets.val[position.val]!.exclusive = false := by rw [hget]; simpa using hx
+      have hroom := hasRoom_at (machine := machine) (run := running.val) hno hx' hql
+      rw [hget] at hroom
+      have hno' := no_exclusive_succ hno hx'
+      step with has_room_spec as ⟨b, hb⟩
+      split
+      · rename_i hbt
+        step with tier_spec as ⟨lv, hlv⟩
+        split
+        · rename_i heq
+          simp only [WP.spec_ok, true_iff]
+          refine ⟨position.val, hroom.mpr (hb.mp hbt), ?_⟩
+          rw [hget, ← hlv, heq, tier_aged_val]
+        · rename_i hne
+          have hnone' : ∀ q < position.val + 1,
+              ¬ (hasRoom machine tickets.val running.val q ∧ tierOf now tickets.val[q]! = 1) := by
+            intro q hq
+            rcases Nat.lt_or_ge q position.val with h | h
+            · exact hnone q h
+            · have : q = position.val := by scalar_tac
+              subst this
+              rintro ⟨_, htq⟩
+              apply hne
+              have := tier_aged_val
+              rw [hget, ← hlv] at htq
+              scalar_tac
+          step*
+          intro q hq
+          exact hnone' q (by scalar_tac)
+      · rename_i hbf
+        have hnone' : ∀ q < position.val + 1,
+            ¬ (hasRoom machine tickets.val running.val q ∧ tierOf now tickets.val[q]! = 1) := by
+          intro q hq
+          rcases Nat.lt_or_ge q position.val with h | h
+          · exact hnone q h
+          · have : q = position.val := by scalar_tac
+            subst this
+            rintro ⟨hq', _⟩
+            exact hbf (hb.mpr (hroom.mp hq'))
+        step*
+        intro q hq
+        exact hnone' q (by scalar_tac)
+  · simp only [WP.spec_ok, Bool.false_eq_true, false_iff]
+    rintro ⟨k, hk, htk⟩
+    exact hnone k (by have := hk.1; scalar_tac) ⟨hk, htk⟩
+termination_by tickets.length - position.val
+decreasing_by all_goals scalar_tac
+
+@[step]
+theorem aged_waiting_spec (tickets : Slice Ticket) (machine : Usize) (now : Option U64) (running : Usize) :
+    decide.aged_waiting tickets machine now running
+      ⦃ b => b = true ↔ agedWaiting machine now tickets.val running.val ⦄ := by
+  unfold decide.aged_waiting
+  exact aged_waiting_loop_spec tickets machine now running 0#usize (by simp) (by simp) (by simp)
+
+-- `priority_allowed`: under `machine - 1` running priority tickets, or with one slot, turns.
+@[step]
+theorem priority_allowed_spec (machine pr : Usize) (last aw : Bool) :
+    decide.priority_allowed machine pr last aw
+      ⦃ b => b = true ↔ (if 2 ≤ machine.val then pr.val + 1 < machine.val else ¬ (last = true ∧ aw = true)) ⦄ := by
+  unfold decide.priority_allowed
+  split
+  · rename_i hm
+    have h2 : 2 ≤ machine.val := by scalar_tac
+    step*
+  · rename_i hm
+    have h2 : ¬ 2 ≤ machine.val := by scalar_tac
+    cases last <;> cases aw <;> simp [h2]
+
+-- `eligible`: a priority ticket competes only when `allowed`.
+@[step]
+theorem eligible_spec (lv : Usize) (allowed : Bool) :
+    decide.eligible lv allowed ⦃ b => b = true ↔ (lv.val = 0 → allowed = true) ⦄ := by
+  unfold decide.eligible
+  have h0 := tier_priority_val
+  split
+  · rename_i h
+    have : lv.val = 0 := by rw [h, h0]
+    simp [this]
+  · rename_i h
+    have : lv.val ≠ 0 := by
+      intro h'
+      apply h
+      scalar_tac
+    simp [this]
+
+-- `load`: zero in the aged tier, the repository's running tickets otherwise.
+@[step]
+theorem load_spec (tickets : Slice Ticket) (machine lv repo : Usize) :
+    decide.load tickets machine lv repo
+      ⦃ x => x.val = if lv.val = 1 then 0 else runIn machine tickets.val repo ⦄ := by
+  unfold decide.load
+  have h1 := tier_aged_val
+  split
+  · rename_i h
+    have : lv.val = 1 := by rw [h, h1]
+    simp [this]
+  · rename_i h
+    have : lv.val ≠ 1 := by
+      intro h'
+      apply h
+      scalar_tac
+    refine WP.spec_mono (running_in_repo_spec tickets machine repo) ?_
+    intro x hx
+    simp [this, hx]
+
+/-! ## The loop of `chosen`
+
+Informal proof. The loop walks the queue and keeps the best candidate so far: the least in
+(tier, load, position). It stops at the first exclusive ticket, past which no ticket has room, or
+at the end. The invariant `ChosenInv` says that no exclusive ticket was passed, and that the kept
+ticket (if any) is a candidate whose tier and load are the kept pair and that comes no later than
+every candidate seen. Each step skips the ticket (`inv_skip`), takes it when its pair is smaller
+(`inv_take`), or keeps the best (`inv_keep`). -/
+
+def ChosenInv (machine : Usize) (now : Option U64) (ts : List Ticket) (run : Nat) (allowed : Bool)
+    (best : Option Usize) (bt bl : Usize) (q : Nat) : Prop :=
+  q ≤ ts.length ∧ (∀ r < q, ts[r]!.exclusive = false) ∧
+  match best with
+  | none => ∀ k < q, ¬ candidate machine now ts run (allowed = true) k
+  | some b => b.val < q ∧ candidate machine now ts run (allowed = true) b.val ∧
+      tierOf now ts[b.val]! = bt.val ∧ loadOf machine now ts b.val = bl.val ∧
+      ∀ k < q, candidate machine now ts run (allowed = true) k → before machine now ts b.val k
+
+def ChosenPost (machine : Usize) (now : Option U64) (ts : List Ticket) (run : Nat) (allowed : Bool)
+    (o : Option Usize) : Prop :=
+  match o with
+  | none => ∀ k, ¬ candidate machine now ts run (allowed = true) k
+  | some b => candidate machine now ts run (allowed = true) b.val ∧
+      ∀ k, candidate machine now ts run (allowed = true) k → before machine now ts b.val k
+
+section
+variable {machine : Usize} {now : Option U64} {ts : List Ticket} {run : Nat} {allowed : Bool}
+
+theorem inv_skip {best : Option Usize} {bt bl : Usize} {q : Nat}
+    (hinv : ChosenInv machine now ts run allowed best bt bl q) (hql : q < ts.length)
+    (hx : ts[q]!.exclusive = false) (hnc : ¬ candidate machine now ts run (allowed = true) q) :
+    ChosenInv machine now ts run allowed best bt bl (q + 1) := by
   obtain ⟨_, hno, hb⟩ := hinv
   refine ⟨by scalar_tac, no_exclusive_succ hno hx, ?_⟩
   cases best with
@@ -289,8 +518,8 @@ theorem inv_skip {best : Option Usize} {bu : Bool} {bc : Usize} {q : Nat}
       subst this
       exact hnc hc
   | some b =>
-    obtain ⟨hbq, hcb, hrb, hmin⟩ := hb
-    refine ⟨by scalar_tac, hcb, hrb, ?_⟩
+    obtain ⟨hbq, hcb, htb, hlb, hmin⟩ := hb
+    refine ⟨by scalar_tac, hcb, htb, hlb, ?_⟩
     intro k hk hc
     rcases Nat.lt_or_ge k q with h | h
     · exact hmin k h hc
@@ -298,18 +527,21 @@ theorem inv_skip {best : Option Usize} {bu : Bool} {bc : Usize} {q : Nat}
       subst this
       exact absurd hc hnc
 
-theorem inv_take {best : Option Usize} {bu u : Bool} {bc c : Usize} {q : Nat}
-    (hinv : ChosenInv machine now ts run best bu bc q) (hql : q < ts.length)
-    (hx : ts[q]!.exclusive = false) (hc : candidate machine ts run q)
-    (hbetter : ∀ b, best = some b → rank machine now ts q < keptRank bu bc)
-    (hrank : rank machine now ts q = keptRank u c) (p : Usize) (hp : p.val = q) :
-    ChosenInv machine now ts run (some p) u c (q + 1) := by
+theorem inv_take {best : Option Usize} {bt bl lv c : Usize} {q : Nat}
+    (hinv : ChosenInv machine now ts run allowed best bt bl q) (hql : q < ts.length)
+    (hx : ts[q]!.exclusive = false) (hc : candidate machine now ts run (allowed = true) q)
+    (htq : tierOf now ts[q]! = lv.val) (hlq : loadOf machine now ts q = c.val)
+    (hbetter : ∀ b, best = some b → lv.val < bt.val ∨ (lv.val = bt.val ∧ c.val < bl.val))
+    (p : Usize) (hp : p.val = q) :
+    ChosenInv machine now ts run allowed (some p) lv c (q + 1) := by
   obtain ⟨_, hno, hb⟩ := hinv
-  refine ⟨by scalar_tac, no_exclusive_succ hno hx, by scalar_tac, ?_, ?_, ?_⟩
+  refine ⟨by scalar_tac, no_exclusive_succ hno hx, by scalar_tac, ?_, ?_, ?_, ?_⟩
   · rw [hp]
     exact hc
   · rw [hp]
-    exact hrank
+    exact htq
+  · rw [hp]
+    exact hlq
   · intro k hk hck
     rw [hp]
     rcases Nat.lt_or_ge k q with h | h
@@ -317,23 +549,23 @@ theorem inv_take {best : Option Usize} {bu u : Bool} {bc c : Usize} {q : Nat}
       | none => exact absurd hck (hb k h)
       | some b =>
         have hlt := hbetter b rfl
-        obtain ⟨_, _, hrb, hmin⟩ := hb
+        obtain ⟨_, _, htb, hlb, hmin⟩ := hb
         have hbk := hmin k h hck
         unfold before at hbk ⊢
-        left
         scalar_tac
     · have : k = q := by scalar_tac
       subst this
       unfold before
-      right
-      exact ⟨rfl, Nat.le_refl _⟩
+      scalar_tac
 
-theorem inv_keep {b : Usize} {bu : Bool} {bc : Usize} {q : Nat}
-    (hinv : ChosenInv machine now ts run (some b) bu bc q) (hql : q < ts.length)
-    (hx : ts[q]!.exclusive = false) (hworse : ¬ rank machine now ts q < keptRank bu bc) :
-    ChosenInv machine now ts run (some b) bu bc (q + 1) := by
-  obtain ⟨_, hno, hbq, hcb, hrb, hmin⟩ := hinv
-  refine ⟨by scalar_tac, no_exclusive_succ hno hx, by scalar_tac, hcb, hrb, ?_⟩
+theorem inv_keep {b : Usize} {bt bl lv c : Usize} {q : Nat}
+    (hinv : ChosenInv machine now ts run allowed (some b) bt bl q) (hql : q < ts.length)
+    (hx : ts[q]!.exclusive = false)
+    (htq : tierOf now ts[q]! = lv.val) (hlq : loadOf machine now ts q = c.val)
+    (hworse : ¬ (lv.val < bt.val ∨ (lv.val = bt.val ∧ c.val < bl.val))) :
+    ChosenInv machine now ts run allowed (some b) bt bl (q + 1) := by
+  obtain ⟨_, hno, hbq, hcb, htb, hlb, hmin⟩ := hinv
+  refine ⟨by scalar_tac, no_exclusive_succ hno hx, by scalar_tac, hcb, htb, hlb, ?_⟩
   intro k hk hck
   rcases Nat.lt_or_ge k q with h | h
   · exact hmin k h hck
@@ -342,106 +574,95 @@ theorem inv_keep {b : Usize} {bu : Bool} {bc : Usize} {q : Nat}
     unfold before
     scalar_tac
 
-theorem post_at_exclusive {best : Option Usize} {bu : Bool} {bc : Usize} {q : Nat}
-    (hinv : ChosenInv machine now ts run best bu bc q)
-    (hx : ts[q]!.exclusive = true) : ChosenPost machine now ts run best := by
+theorem post_at_exclusive {best : Option Usize} {bt bl : Usize} {q : Nat}
+    (hinv : ChosenInv machine now ts run allowed best bt bl q)
+    (hx : ts[q]!.exclusive = true) : ChosenPost machine now ts run allowed best := by
   obtain ⟨_, _, hb⟩ := hinv
   cases best with
-  | none => exact fun k hc => hb k (candidate_before_exclusive hc hx) hc
+  | none => exact fun k hc => hb k (hasRoom_before_exclusive hc.1 hx) hc
   | some b =>
-    obtain ⟨_, hcb, _, hmin⟩ := hb
-    exact ⟨hcb, fun k hc => hmin k (candidate_before_exclusive hc hx) hc⟩
+    obtain ⟨_, hcb, _, _, hmin⟩ := hb
+    exact ⟨hcb, fun k hc => hmin k (hasRoom_before_exclusive hc.1 hx) hc⟩
 
-theorem post_at_end {best : Option Usize} {bu : Bool} {bc : Usize} {q : Nat}
-    (hinv : ChosenInv machine now ts run best bu bc q)
-    (hq : ts.length ≤ q) : ChosenPost machine now ts run best := by
+theorem post_at_end {best : Option Usize} {bt bl : Usize} {q : Nat}
+    (hinv : ChosenInv machine now ts run allowed best bt bl q)
+    (hq : ts.length ≤ q) : ChosenPost machine now ts run allowed best := by
   obtain ⟨_, _, hb⟩ := hinv
   cases best with
-  | none => exact fun k hc => hb k (by have := hc.1; scalar_tac) hc
+  | none => exact fun k hc => hb k (by have := hc.1.1; scalar_tac) hc
   | some b =>
-    obtain ⟨_, hcb, _, hmin⟩ := hb
-    exact ⟨hcb, fun k hc => hmin k (by have := hc.1; scalar_tac) hc⟩
+    obtain ⟨_, hcb, _, _, hmin⟩ := hb
+    exact ⟨hcb, fun k hc => hmin k (by have := hc.1.1; scalar_tac) hc⟩
 
 end
 
-/- One step of `chosen_loop` for a candidate `q`: it compares `q` with the kept ticket by rank,
-computed without adding 1, and takes `q` when its rank is smaller. -/
+/- One step of `chosen_loop` for a ticket `q` with room: it competes when `eligible`, and is taken
+when its (tier, load) is less than the kept pair. -/
 theorem chosen_update_spec (tickets : Slice Ticket) (machine : Usize) (now : Option U64)
-    (running : Usize) (best : Option Usize) (bu : Bool) (bc q : Usize) (t : Ticket) (r : Usize)
+    (running : Usize) (allowed : Bool) (best : Option Usize) (bt bl q : Usize) (t : Ticket) (r : Usize)
     (ht : tickets.val[q.val]! = t) (hrepo : t.repo = some r)
-    (hinv : ChosenInv machine now tickets.val running.val best bu bc q.val)
+    (hinv : ChosenInv machine now tickets.val running.val allowed best bt bl q.val)
     (hql : q.val < tickets.length) (hx : t.exclusive = false)
-    (hc : candidate machine tickets.val running.val q.val) :
+    (hroom : hasRoom machine tickets.val running.val q.val) :
     (do
-      let urgent ← decide.is_urgent t now
-      let count ← if urgent then ok 0#usize else decide.running_in_repo tickets machine r
-      let better ←
-        match best with
-        | none => ok true
-        | some _ =>
-          if urgent then ok (decide ¬bu = true)
-          else if bu then ok false else ok (decide (count < bc))
-      if better then ok (some q, urgent, count) else ok (best, bu, bc))
-    ⦃ s => ChosenInv machine now tickets.val running.val s.1 s.2.1 s.2.2 (q.val + 1) ⦄ := by
+      let level ← decide.tier t now
+      let b ← decide.eligible level allowed
+      if b = true then do
+        let count ← decide.load tickets machine level r
+        let better ←
+          match best with
+          | none => ok true
+          | some _ =>
+            if level < bt then ok true
+            else if level = bt then ok (decide (count < bl)) else ok false
+        if better = true then ok (some q, level, count) else ok (best, bt, bl)
+      else ok (best, bt, bl))
+    ⦃ s => ChosenInv machine now tickets.val running.val allowed s.1 s.2.1 s.2.2 (q.val + 1) ⦄ := by
   have hx' : tickets.val[q.val]!.exclusive = false := by rw [ht]; exact hx
-  step with is_urgent_spec as ⟨u, hu⟩
-  have hrank : ∀ count : Usize, (u = false → count.val = runIn machine tickets.val r) →
-      rank machine now tickets.val q.val = keptRank u count := by
-    intro count hcount
-    unfold rank keptRank repoLoad
-    rw [ht, hrepo, ← hu]
-    cases u
-    · simp [hcount rfl]
-    · simp
-  have hcount : (if u = true then ok 0#usize else decide.running_in_repo tickets machine r)
-      ⦃ c => rank machine now tickets.val q.val = keptRank u c ⦄ := by
-    split
-    · rename_i hut
-      simp only [WP.spec_ok]
-      exact hrank 0#usize (by simp [hut])
-    · refine WP.spec_mono (running_in_repo_spec tickets machine r) ?_
-      intro c hc'
-      exact hrank c (fun _ => hc')
-  step with hcount as ⟨c, hrk⟩
-  cases best with
-  | none =>
-    step*
-    exact inv_take hinv hql hx' hc (by simp) hrk q rfl
-  | some b =>
-    -- With `u` and `bu` known, each comparison is a literal or `c < bc`.
-    cases u <;> cases bu <;> simp
-    · split
-      · simp only [WP.spec_ok]
-        refine inv_take hinv hql hx' hc ?_ hrk q rfl
-        intro _ _
-        rw [hrk]
-        simp only [keptRank, Bool.false_eq_true, ite_false]
-        scalar_tac
-      · simp only [WP.spec_ok]
-        refine inv_keep hinv hql hx' ?_
-        rw [hrk]
-        simp only [keptRank, Bool.false_eq_true, ite_false, not_lt]
-        scalar_tac
-    · refine inv_keep hinv hql hx' ?_
-      rw [hrk]
-      simp only [keptRank, Bool.false_eq_true, ite_false, ite_true, not_lt]
-      scalar_tac
-    · refine inv_take hinv hql hx' hc ?_ hrk q rfl
-      intro _ _
-      rw [hrk]
-      simp only [keptRank, Bool.false_eq_true, ite_false, ite_true]
-      scalar_tac
-    · refine inv_keep hinv hql hx' ?_
-      rw [hrk]
-      simp only [keptRank, ite_true, not_lt]
-      scalar_tac
+  step with tier_spec as ⟨lv, hlv⟩
+  have htq : tierOf now tickets.val[q.val]! = lv.val := by rw [ht, hlv]
+  step with eligible_spec as ⟨e, he⟩
+  split
+  · rename_i het
+    have hc : candidate machine now tickets.val running.val (allowed = true) q.val :=
+      ⟨hroom, fun h0 => he.mp het (by rw [← htq]; exact h0)⟩
+    step with load_spec as ⟨c, hcv⟩
+    have hlq : loadOf machine now tickets.val q.val = c.val := by
+      unfold loadOf repoLoad
+      rw [htq, hcv, ht, hrepo]
+    cases best with
+    | none =>
+      step*
+      exact inv_take hinv hql hx' hc htq hlq (by simp) q rfl
+    | some b =>
+      simp only
+      split
+      · rename_i hlt
+        step*
+        exact inv_take hinv hql hx' hc htq hlq (fun _ _ => Or.inl (by scalar_tac)) q rfl
+      · rename_i hge
+        split
+        · rename_i heq
+          step* <;> simp only [decide_eq_true_eq] at * <;>
+            first
+            | exact inv_take hinv hql hx' hc htq hlq (fun _ _ => Or.inr ⟨by scalar_tac, by scalar_tac⟩) q rfl
+            | exact inv_keep hinv hql hx' htq hlq (by scalar_tac)
+        · rename_i hne
+          step*
+          refine inv_keep hinv hql hx' htq hlq ?_
+          scalar_tac
+  · rename_i hef
+    simp only [WP.spec_ok]
+    refine inv_skip hinv hql hx' ?_
+    intro hc
+    exact hef (he.mpr (fun h0 => hc.2 (by rw [htq]; exact h0)))
 
 /- `chosen_loop`: by recursion on the positions left, with `ChosenInv` as the precondition. -/
 theorem chosen_loop_spec (tickets : Slice Ticket) (machine : Usize) (now : Option U64)
-    (running : Usize) (best : Option Usize) (bu : Bool) (bc position : Usize)
-    (hinv : ChosenInv machine now tickets.val running.val best bu bc position.val) :
-    decide.chosen_loop tickets machine now running best bu bc position
-      ⦃ o => ChosenPost machine now tickets.val running.val o ⦄ := by
+    (running : Usize) (allowed : Bool) (best : Option Usize) (bt bl position : Usize)
+    (hinv : ChosenInv machine now tickets.val running.val allowed best bt bl position.val) :
+    decide.chosen_loop tickets machine now running allowed best bt bl position
+      ⦃ o => ChosenPost machine now tickets.val running.val allowed o ⦄ := by
   unfold decide.chosen_loop
   dsimp only
   split
@@ -454,32 +675,34 @@ theorem chosen_loop_spec (tickets : Slice Ticket) (machine : Usize) (now : Optio
       exact post_at_exclusive hinv (by rw [hget]; exact hx)
     · rename_i hx
       have hx' : tickets.val[position.val]!.exclusive = false := by rw [hget]; simpa using hx
-      have hcand := candidate_at (machine := machine) (run := running.val) hinv.2.1 hx' hql
-      rw [hget] at hcand
-      -- One step leaves the invariant at `position + 1`, whatever the ticket is.
-      have hnext : (if t.started = true then ok (best, bu, bc) else do
+      have hroomiff := hasRoom_at (machine := machine) (run := running.val) hinv.2.1 hx' hql
+      rw [hget] at hroomiff
+      have hnext : (if t.started = true then ok (best, bt, bl) else do
           let i1 ← decide.limit machine t.requested
           if running < i1 then
             match t.repo with
-            | none => ok (best, bu, bc)
+            | none => ok (best, bt, bl)
             | some repo => do
-              let urgent ← decide.is_urgent t now
-              let count ← if urgent = true then ok 0#usize else decide.running_in_repo tickets machine repo
-              let better ←
-                match best with
-                | none => ok true
-                | some _ =>
-                  if urgent = true then ok (decide ¬bu = true)
-                  else if bu = true then ok false else ok (decide (count < bc))
-              if better = true then ok (some position, urgent, count) else ok (best, bu, bc)
-          else ok (best, bu, bc))
-          ⦃ s => ChosenInv machine now tickets.val running.val s.1 s.2.1 s.2.2 (position.val + 1) ⦄ := by
+              let level ← decide.tier t now
+              let b ← decide.eligible level allowed
+              if b = true then do
+                let count ← decide.load tickets machine level repo
+                let better ←
+                  match best with
+                  | none => ok true
+                  | some _ =>
+                    if level < bt then ok true
+                    else if level = bt then ok (decide (count < bl)) else ok false
+                if better = true then ok (some position, level, count) else ok (best, bt, bl)
+              else ok (best, bt, bl)
+          else ok (best, bt, bl))
+          ⦃ s => ChosenInv machine now tickets.val running.val allowed s.1 s.2.1 s.2.2 (position.val + 1) ⦄ := by
         split
         · rename_i hs
           simp only [WP.spec_ok]
           refine inv_skip hinv hql hx' ?_
           intro hc
-          have := (hcand.mp hc).1
+          have := (hroomiff.mp hc.1).1
           simp [hs] at this
         · rename_i hs
           step with limit_spec as ⟨l, hl⟩
@@ -494,22 +717,22 @@ theorem chosen_loop_spec (tickets : Slice Ticket) (machine : Usize) (now : Optio
               simp only [WP.spec_ok]
               refine inv_skip hinv hql hx' ?_
               intro hc
-              have := (hcand.mp hc).2.1
+              have := (hroomiff.mp hc.1).2.2
               simp [hrepo] at this
             | some r =>
-              have hc : candidate machine tickets.val running.val position.val :=
-                hcand.mpr ⟨by simpa using hs, by simp [hrepo], hrl⟩
-              exact chosen_update_spec tickets machine now running best bu bc position t r hget hrepo
-                hinv hql (by simpa using hx) hc
+              have hroom : hasRoom machine tickets.val running.val position.val :=
+                hroomiff.mpr ⟨by simpa using hs, hrl, by simp [hrepo]⟩
+              exact chosen_update_spec tickets machine now running allowed best bt bl position t r hget hrepo
+                hinv hql (by simpa using hx) hroom
           · rename_i hr
             simp only [WP.spec_ok]
             refine inv_skip hinv hql hx' ?_
             intro hc
-            have hl' := (hcand.mp hc).2.2
+            have hl' := (hroomiff.mp hc.1).2.1
             unfold lim at hl'
             rw [← hl] at hl'
             scalar_tac
-      step with hnext as ⟨best1, bu1, bc1, hinv1⟩
+      step with hnext as ⟨best1, bt1, bl1, hinv1⟩
       step*
   · simp only [WP.spec_ok]
     exact post_at_end hinv (by scalar_tac)
@@ -517,8 +740,10 @@ termination_by tickets.length - position.val
 decreasing_by all_goals scalar_tac
 
 @[step]
-theorem chosen_spec (tickets : Slice Ticket) (machine : Usize) (now : Option U64) (running : Usize) :
-    decide.chosen tickets machine now running ⦃ o => ChosenPost machine now tickets.val running.val o ⦄ := by
+theorem chosen_spec (tickets : Slice Ticket) (machine : Usize) (now : Option U64) (running : Usize)
+    (allowed : Bool) :
+    decide.chosen tickets machine now running allowed
+      ⦃ o => ChosenPost machine now tickets.val running.val allowed o ⦄ := by
   unfold decide.chosen
   apply chosen_loop_spec
   unfold ChosenInv
@@ -529,22 +754,28 @@ theorem before_antisymm {machine : Usize} {now : Option U64} {ts : List Ticket} 
   unfold before at h1 h2
   scalar_tac
 
+theorem candidate_congr {machine : Usize} {now : Option U64} {ts : List Ticket} {run k : Nat} {p q : Prop}
+    (h : p ↔ q) : candidate machine now ts run p k ↔ candidate machine now ts run q k := by
+  unfold candidate
+  rw [h]
+
 /-! ## `may_start` -/
 
 /- Informal proof. An exclusive ticket answers `index = 0`. An older copy's ticket answers by
-its position and the exclusive tickets ahead (`exclusive_before_spec`). Any other ticket answers
-false when its own limit is full, which `starts` also says since a candidate needs room, and
-otherwise whether `chosen` returns it; `chosen` returns the least candidate (`chosen_spec`), and
-two least candidates are the same ticket (`before_antisymm`). -/
-theorem may_start_spec (tickets : Slice Ticket) (index machine : Usize) (now : Option U64)
+its position and the exclusive tickets ahead. Any other ticket answers false when its own limit is
+full, which `starts` also says since a candidate needs room; otherwise the code computes whether
+priority tickets may take a slot (`priority_allowed`, from `priority_running` and
+`aged_waiting`), and whether `chosen` returns this ticket; `chosen` returns the least candidate,
+and two least candidates are the same ticket. -/
+theorem may_start_spec (tickets : Slice Ticket) (index machine : Usize) (now : Option U64) (last : Bool)
     (hi : index.val < tickets.length) :
-    decide.may_start tickets index machine now
-      ⦃ b => (b = true ↔ starts machine now tickets.val index.val) ⦄ := by
+    decide.may_start tickets index machine now last
+      ⦃ b => (b = true ↔ starts machine now last tickets.val index.val) ⦄ := by
   unfold decide.may_start
   step with Slice.index_usize_spec as ⟨own, hown⟩
   have hget : tickets.val[index.val]! = own := by rw [get_bang _ _ hi, hown]
   by_cases hx : own.exclusive = true
-  · have hst : starts machine now tickets.val index.val ↔ index.val = 0 := by
+  · have hst : starts machine now last tickets.val index.val ↔ index.val = 0 := by
       simp only [starts, hget, hx, ite_true]
     simp only [hx, ite_true, WP.spec_ok, decide_eq_true_eq, hst]
     constructor
@@ -556,7 +787,7 @@ theorem may_start_spec (tickets : Slice Ticket) (index machine : Usize) (now : O
   · simp only [hx, Bool.false_eq_true, ite_false]
     cases hrepo : own.repo with
     | none =>
-      have hst : starts machine now tickets.val index.val ↔
+      have hst : starts machine now last tickets.val index.val ↔
           (index.val < lim machine own ∧ ∀ q < index.val, tickets.val[q]!.exclusive = false) := by
         simp only [starts, hget, hx, hrepo, Bool.false_eq_true, ite_false]
       rw [hst]
@@ -594,9 +825,11 @@ theorem may_start_spec (tickets : Slice Ticket) (index machine : Usize) (now : O
         rw [← hl] at h
         scalar_tac
     | some r =>
-      have hst : starts machine now tickets.val index.val ↔
-          (candidate machine tickets.val (running machine tickets.val) index.val ∧
-            ∀ k, candidate machine tickets.val (running machine tickets.val) k →
+      have hst : starts machine now last tickets.val index.val ↔
+          (candidate machine now tickets.val (running machine tickets.val)
+              (prioAllowed machine now tickets.val (running machine tickets.val) last) index.val ∧
+            ∀ k, candidate machine now tickets.val (running machine tickets.val)
+                (prioAllowed machine now tickets.val (running machine tickets.val) last) k →
               before machine now tickets.val index.val k) := by
         simp only [starts, hget, hx, hrepo, Bool.false_eq_true, ite_false]
       rw [hst]
@@ -607,19 +840,31 @@ theorem may_start_spec (tickets : Slice Ticket) (index machine : Usize) (now : O
       · rename_i hge
         simp only [WP.spec_ok, Bool.false_eq_true, false_iff, not_and]
         intro hc
-        have hroom := hc.2.2.2.2
+        have hroom := hc.1.2.2.2.2
         rw [hget, ← hrun] at hroom
         unfold lim at hroom
         rw [← hl] at hroom
         scalar_tac
       · rename_i hlt
+        step with aged_waiting_spec as ⟨w, hw⟩
+        step with priority_running_spec as ⟨pr, hpr⟩
+        step with priority_allowed_spec as ⟨al, hal⟩
+        -- The code's `allowed` is `prioAllowed`.
+        have hal' : (al = true) ↔ prioAllowed machine now tickets.val (running machine tickets.val) last := by
+          rw [hal]
+          unfold prioAllowed
+          rw [← hrun, ← hpr]
+          split
+          · rfl
+          · rw [hw]
         step with chosen_spec as ⟨o, ho⟩
         rw [hrun] at ho
         cases o with
         | none =>
           unfold ChosenPost at ho
           simp only [WP.spec_ok, Bool.false_eq_true, false_iff, not_and]
-          exact fun hc => absurd hc (ho index.val)
+          intro hc
+          exact (ho index.val ((candidate_congr hal').mpr hc)).elim
         | some p =>
           unfold ChosenPost at ho
           obtain ⟨hcp, hminp⟩ := ho
@@ -627,9 +872,12 @@ theorem may_start_spec (tickets : Slice Ticket) (index machine : Usize) (now : O
           constructor
           · intro h
             subst h
-            exact ⟨hcp, hminp⟩
+            refine ⟨(candidate_congr hal').mp hcp, ?_⟩
+            intro k hk
+            exact hminp k ((candidate_congr hal').mpr hk)
           · rintro ⟨hci, hmini⟩
-            have := before_antisymm (hminp _ hci) (hmini _ hcp)
+            have := before_antisymm (hminp _ ((candidate_congr hal').mpr hci))
+              (hmini _ ((candidate_congr hal').mp hcp))
             scalar_tac
 
 end heavy_queue.spec

@@ -1,230 +1,193 @@
 import HeavyQueue.Refine
 open Aeneas Aeneas.Std Result
 
-/-! The properties of heavy-queue's decision, proved about `decide.may_start`, the Rust
-function of src/decide.rs as Aeneas translates it. The queue is `tickets.val`, in queue order;
-`tickets.val[k]!` is its ticket `k`. The words (`running`, `lim`, `candidate`, `urgent`,
-`repoLoad`) are defined in Spec.lean. -/
+/-! The properties of heavy-queue's decision. `may_start_spec` (Refine.lean) says that
+`decide.may_start`, the Rust function of src/decide.rs as Aeneas translates it, returns on every
+index inside the queue (no overflow, no index out of bounds, no endless loop) and answers `true`
+exactly when `starts` holds. The lemmas below are about `starts`, and `may_start_implies` turns
+each into a statement about the code. The words (`running`, `lim`, `tierOf`, `loadOf`,
+`hasRoom`, `candidate`, `prioAllowed`, `before`) are defined in Spec.lean. -/
 
 namespace heavy_queue.spec
 open heavy_queue
 
-variable {tickets : Slice Ticket} {machine : Usize} {now : Option U64}
+/-- Any property of `starts` holds of a ticket `may_start` lets start. -/
+theorem may_start_implies (tickets : Slice Ticket) (index machine : Usize) (now : Option U64)
+    (last : Bool) (hi : index.val < tickets.length) (P : Prop)
+    (hP : starts machine now last tickets.val index.val → P) :
+    decide.may_start tickets index machine now last ⦃ b => b = true → P ⦄ := by
+  refine WP.spec_mono (may_start_spec tickets index machine now last hi) ?_
+  intro b hb hbt
+  exact hP (hb.mp hbt)
 
-theorem ok_of_spec {α : Type} {m : Result α} {p : α → Prop} (h : m ⦃ x => p x ⦄) :
-    ∃ v, m = ok v ∧ p v := by
-  cases m with
-  | ret r => exact ⟨r, rfl, by simpa using h⟩
-  | vis i k => simp at h
-  | div => simp at h
+section
+variable {machine : Usize} {now : Option U64} {last : Bool} {ts : List Ticket}
 
-theorem index_lt_of_ok {index : Usize} {b : Bool}
-    (h : decide.may_start tickets index machine now = ok b) : index.val < tickets.length := by
-  by_contra hge
-  simp only [decide.may_start, Slice.index_usize] at h
-  split at h
-  · simp at h
-  · rename_i x hx
-    simp only [Slice.length] at hge
-    rw [Slice.getElem?_Usize_eq] at hx
-    exact hge (List.getElem?_eq_some_iff.mp hx).1
+/-- Shorthand for the candidates of one decision. -/
+abbrev cands (machine : Usize) (now : Option U64) (last : Bool) (ts : List Ticket) (k : Nat) : Prop :=
+  candidate machine now ts (running machine ts) (prioAllowed machine now ts (running machine ts) last) k
 
-theorem starts_of_ok {index : Usize} {b : Bool}
-    (h : decide.may_start tickets index machine now = ok b) :
-    (b = true ↔ starts machine now tickets.val index.val) := by
-  obtain ⟨v, hv, hp⟩ := ok_of_spec (may_start_spec tickets index machine now (index_lt_of_ok h))
-  rw [h] at hv
-  have hvb := congrArg Result.match hv
-  simp only [Result.match.ok, MatchResult.ok.injEq] at hvb
-  subst hvb; exact hp
+theorem starts_fair {i : Nat} (hs : starts machine now last ts i) (hx : ts[i]!.exclusive = false)
+    {r : Usize} (hr : ts[i]!.repo = some r) :
+    cands machine now last ts i ∧ ∀ k, cands machine now last ts k → before machine now ts i k := by
+  simp only [starts, hx, hr, Bool.false_eq_true, ite_false] at hs
+  exact hs
 
-/-! ## Totality -/
-
-/-- On an index inside the queue, `may_start` returns: no overflow, no index out of bounds, no
-endless loop. -/
-theorem total (index : Usize) (hi : index.val < tickets.length) :
-    ∃ b, decide.may_start tickets index machine now = ok b := by
-  obtain ⟨v, hv, -⟩ := ok_of_spec (may_start_spec tickets index machine now hi)
-  exact ⟨v, hv⟩
+theorem tier_zero_iff (t : Ticket) : tierOf now t = 0 ↔ t.priority = true := by
+  unfold tierOf
+  cases t.priority <;> simp
+  split <;> simp
 
 /-! ## (1) Never past the limit -/
 
-/-- An exclusive ticket starts only at the head of the queue, with nothing ahead of it. -/
-theorem exclusive_only_at_head {i : Usize}
-    (h : decide.may_start tickets i machine now = ok true)
-    (hx : tickets.val[i.val]!.exclusive = true) : i.val = 0 := by
-  have := (starts_of_ok h).mp rfl
-  unfold starts at this
-  rwa [if_pos hx] at this
+/-- An exclusive ticket starts only at the head of the queue. -/
+theorem exclusive_only_at_head {i : Nat} (hs : starts machine now last ts i)
+    (hx : ts[i]!.exclusive = true) : i = 0 := by
+  simp only [starts, hx, ite_true] at hs
+  exact hs
 
 /-- No ticket starts while an exclusive ticket is ahead of it. -/
-theorem never_passes_exclusive {i : Usize}
-    (h : decide.may_start tickets i machine now = ok true) :
-    ∀ q < i.val, tickets.val[q]!.exclusive = false := by
-  have hs := (starts_of_ok h).mp rfl
-  unfold starts at hs
-  split at hs
-  · intro q hq; omega
-  · split at hs
-    · exact hs.2
-    · intro q hq; exact hs.1.2.2.2.1 q (by omega)
+theorem never_passes_exclusive {i : Nat} (hs : starts machine now last ts i) :
+    ∀ q < i, ts[q]!.exclusive = false := by
+  intro q hq
+  cases hx : ts[i]!.exclusive
+  · cases hr : ts[i]!.repo with
+    | none =>
+      simp only [starts, hx, hr, Bool.false_eq_true, ite_false] at hs
+      exact hs.2 q hq
+    | some r =>
+      exact (starts_fair hs hx hr).1.1.2.2.2.1 q (by scalar_tac)
+  · have := exclusive_only_at_head hs hx
+    scalar_tac
 
-/-- A ticket that writes its repository starts only while fewer tickets run than its own
-limit (at most the machine-wide one), and only if it has not started yet. -/
-theorem within_limit {i : Usize}
-    (h : decide.may_start tickets i machine now = ok true)
-    (hx : tickets.val[i.val]!.exclusive = false) (hr : tickets.val[i.val]!.repo.isSome) :
-    running machine tickets.val < lim machine tickets.val[i.val]! ∧
-      lim machine tickets.val[i.val]! ≤ machine.val ∧ tickets.val[i.val]!.started = false := by
-  have hs := (starts_of_ok h).mp rfl
-  obtain ⟨r, hr'⟩ := Option.isSome_iff_exists.mp hr
-  simp only [starts, hx, hr', Bool.false_eq_true, ite_false] at hs
-  refine ⟨hs.1.2.2.2.2, ?_, hs.1.2.1⟩
-  unfold lim limOf; split <;> omega
+/-- A ticket that writes its repository starts only while fewer tickets run than its own limit
+(at most the machine-wide one), and only if it has not started. -/
+theorem within_limit {i : Nat} (hs : starts machine now last ts i) (hx : ts[i]!.exclusive = false)
+    {r : Usize} (hr : ts[i]!.repo = some r) :
+    running machine ts < lim machine ts[i]! ∧ lim machine ts[i]! ≤ machine.val ∧ ts[i]!.started = false := by
+  have hc := (starts_fair hs hx hr).1.1
+  refine ⟨hc.2.2.2.2, ?_, hc.2.1⟩
+  unfold lim limOf
+  split <;> scalar_tac
 
-/-- An older copy's ticket (no repository) starts only within its own limit by position, as
-its owner decides. -/
-theorem legacy_within_position {i : Usize}
-    (h : decide.may_start tickets i machine now = ok true)
-    (hx : tickets.val[i.val]!.exclusive = false) (hr : tickets.val[i.val]!.repo = none) :
-    i.val < lim machine tickets.val[i.val]! := by
-  have hs := (starts_of_ok h).mp rfl
+/-- An older copy's ticket starts only within its own limit by position. -/
+theorem legacy_within_position {i : Nat} (hs : starts machine now last ts i)
+    (hx : ts[i]!.exclusive = false) (hr : ts[i]!.repo = none) : i < lim machine ts[i]! := by
   simp only [starts, hx, hr, Bool.false_eq_true, ite_false] at hs
   exact hs.1
 
-/-- At most one ticket that writes its repository may start at a time; with the start lock,
-each start adds one running ticket while the count is below the limit. -/
-theorem one_at_a_time {i j : Usize}
-    (hi : decide.may_start tickets i machine now = ok true)
-    (hj : decide.may_start tickets j machine now = ok true)
-    (hxi : tickets.val[i.val]!.exclusive = false) (hri : tickets.val[i.val]!.repo.isSome)
-    (hxj : tickets.val[j.val]!.exclusive = false) (hrj : tickets.val[j.val]!.repo.isSome) :
-    i.val = j.val := by
-  have si := (starts_of_ok hi).mp rfl
-  have sj := (starts_of_ok hj).mp rfl
-  obtain ⟨r, hr⟩ := Option.isSome_iff_exists.mp hri
-  obtain ⟨s, hs⟩ := Option.isSome_iff_exists.mp hrj
-  simp only [starts, hxi, hr, hxj, hs, Bool.false_eq_true, ite_false] at si sj
-  exact before_antisymm (si.2 _ sj.1) (sj.2 _ si.1)
+/-- At most one ticket that writes its repository may start at a time. -/
+theorem one_at_a_time {i j : Nat} (hi : starts machine now last ts i) (hj : starts machine now last ts j)
+    (hxi : ts[i]!.exclusive = false) {r : Usize} (hri : ts[i]!.repo = some r)
+    (hxj : ts[j]!.exclusive = false) {s : Usize} (hrj : ts[j]!.repo = some s) : i = j := by
+  have fi := starts_fair hi hxi hri
+  have fj := starts_fair hj hxj hrj
+  exact before_antisymm (fi.2 _ fj.1) (fj.2 _ fi.1)
+
+/-- A priority ticket starts only when priority tickets may take a slot: fewer than
+`machine - 1` run, and with one slot, not right after a priority start while a ticket that
+waited AGED waits. -/
+theorem priority_within_share {i : Nat} (hs : starts machine now last ts i) (hx : ts[i]!.exclusive = false)
+    {r : Usize} (hr : ts[i]!.repo = some r) (hp : ts[i]!.priority = true) :
+    prioAllowed machine now ts (running machine ts) last :=
+  (starts_fair hs hx hr).1.2 ((tier_zero_iff _).mpr hp)
+
+/-! ## (3) and (4) The order: tier, then repository load (queue order alone for tickets that
+waited AGED), then queue position -/
+
+/-- The ticket that starts comes no later than any candidate in (tier, load, position). -/
+theorem least_key_first {i j : Nat} (hs : starts machine now last ts i) (hx : ts[i]!.exclusive = false)
+    {r : Usize} (hr : ts[i]!.repo = some r) (hc : cands machine now last ts j) : before machine now ts i j :=
+  (starts_fair hs hx hr).2 j hc
+
+/-- Informal proof. A ticket `a` that waited AGED and has room is a candidate whatever the priority
+share, since it is not a priority ticket. The ticket that starts comes no later than `a`, so its
+tier is 0 (a priority ticket) or 1; in tier 1 the load is 0 for both, so it is ahead of `a` in the
+queue. -/
+theorem aged_passed_only_by_priority_or_older {i a : Nat} (hs : starts machine now last ts i)
+    (hx : ts[i]!.exclusive = false) {r : Usize} (hr : ts[i]!.repo = some r)
+    (ha : hasRoom machine ts (running machine ts) a) (hta : tierOf now ts[a]! = 1) (hne : a ≠ i) :
+    ts[i]!.priority = true ∨ (tierOf now ts[i]! = 1 ∧ i < a) := by
+  have hca : cands machine now last ts a := ⟨ha, fun h0 => by scalar_tac⟩
+  have hb := least_key_first hs hx hr hca
+  unfold before loadOf at hb
+  rw [hta] at hb
+  by_cases h0 : tierOf now ts[i]! = 0
+  · exact Or.inl ((tier_zero_iff _).mp h0)
+  · right
+    have h1 : tierOf now ts[i]! = 1 := by scalar_tac
+    rw [h1] at hb
+    simp only [ite_true] at hb
+    exact ⟨h1, by scalar_tac⟩
+
+/-- With priority tickets at their share, the ticket that starts is not a priority ticket. -/
+theorem no_priority_past_share {i : Nat} (hs : starts machine now last ts i) (hx : ts[i]!.exclusive = false)
+    {r : Usize} (hr : ts[i]!.repo = some r) (hfull : ¬ prioAllowed machine now ts (running machine ts) last) :
+    ts[i]!.priority = false := by
+  cases hp : ts[i]!.priority
+  · rfl
+  · exact absurd (priority_within_share hs hx hr hp) hfull
+
+end
 
 /-! ## (2) A free slot is used -/
 
-/-- An exclusive ticket at the head of the queue starts. -/
-theorem head_exclusive_starts (h0 : 0 < tickets.length)
-    (hx : tickets.val[0]!.exclusive = true) :
-    decide.may_start tickets 0#usize machine now = ok true := by
-  obtain ⟨v, hv⟩ := total (machine := machine) (now := now) 0#usize (by simpa using h0)
-  have := starts_of_ok hv
-  have hs : starts machine now tickets.val (0#usize).val := by
-    unfold starts; rw [if_pos (by simpa using hx)]; simp
-  rw [hv, this.mpr hs]
+/-- The code's `allowed` is `prioAllowed`. -/
+theorem allowed_iff {tickets : Slice Ticket} {machine run pr : Usize} {now : Option U64} {last w al : Bool}
+    (hrun : run.val = running machine tickets.val)
+    (hw : w = true ↔ agedWaiting machine now tickets.val run.val)
+    (hpr : pr.val = priorityRunning machine tickets.val)
+    (hal : al = true ↔ (if 2 ≤ machine.val then pr.val + 1 < machine.val else ¬ (last = true ∧ w = true))) :
+    (al = true) ↔ prioAllowed machine now tickets.val (running machine tickets.val) last := by
+  rw [hal]
+  unfold prioAllowed
+  rw [← hrun, ← hpr]
+  split
+  · rfl
+  · rw [hw]
 
-/-- When some waiting ticket that writes its repository, with no exclusive ticket at or ahead
-of it, has room under its own limit, some such ticket starts. -/
-theorem some_candidate_starts {j : Nat}
-    (hc : candidate machine tickets.val (running machine tickets.val) j) :
-    ∃ i : Usize, decide.may_start tickets i machine now = ok true ∧
-      candidate machine tickets.val (running machine tickets.val) i.val := by
-  obtain ⟨run, -, hrun⟩ := ok_of_spec (running_count_spec tickets machine)
-  obtain ⟨o, -, ho⟩ := ok_of_spec (chosen_spec tickets machine now run)
+/-- Informal proof. Run the code's pieces on the queue: `chosen` returns the least candidate,
+which exists when any candidate does, and `may_start` lets it start. -/
+theorem some_candidate_starts (tickets : Slice Ticket) (machine : Usize) (now : Option U64) (last : Bool)
+    {j : Nat} (hc : candidate machine now tickets.val (running machine tickets.val)
+      (prioAllowed machine now tickets.val (running machine tickets.val) last) j) :
+    ∃ i : Usize, i.val < tickets.length ∧
+      decide.may_start tickets i machine now last ⦃ b => b = true ⦄ := by
+  obtain ⟨run, hrun⟩ := WP.spec_exists (running_count_spec tickets machine)
+  obtain ⟨w, hw⟩ := WP.spec_exists (aged_waiting_spec tickets machine now run)
+  obtain ⟨pr, hpr⟩ := WP.spec_exists (priority_running_spec tickets machine)
+  obtain ⟨al, hal⟩ := WP.spec_exists (priority_allowed_spec machine pr last w)
+  have hal' := allowed_iff hrun hw hpr hal
+  obtain ⟨o, ho⟩ := WP.spec_exists (chosen_spec tickets machine now run al)
   rw [hrun] at ho
   cases o with
-  | none => exact absurd hc (ho j)
+  | none =>
+    exact absurd ((candidate_congr hal').mpr hc) (ho j)
   | some b =>
     obtain ⟨hcb, hmin⟩ := ho
-    obtain ⟨v, hv⟩ := total (machine := machine) (now := now) b hcb.1
-    refine ⟨b, ?_, hcb⟩
-    have hx : tickets.val[b.val]!.exclusive = false := hcb.2.2.2.1 b.val (Nat.le_refl _)
-    obtain ⟨r, hr⟩ := Option.isSome_iff_exists.mp hcb.2.2.1
-    have hs : starts machine now tickets.val b.val := by
+    have hcb' := (candidate_congr hal').mp hcb
+    have hbl : b.val < tickets.length := hcb'.1.1
+    refine ⟨b, hbl, ?_⟩
+    have hx : tickets.val[b.val]!.exclusive = false := hcb'.1.2.2.2.1 b.val (Nat.le_refl _)
+    obtain ⟨r, hr⟩ := Option.isSome_iff_exists.mp hcb'.1.2.2.1
+    have hs : starts machine now last tickets.val b.val := by
       simp only [starts, hx, hr, Bool.false_eq_true, ite_false]
-      exact ⟨hcb, hmin⟩
-    rw [hv, (starts_of_ok hv).mpr hs]
-
-theorem runningFrom_zero {ts : List Ticket}
-    (h : ∀ k (hk : k < ts.length), isRunning machine k ts[k] = false) (p : Nat) :
-    runningFrom machine ts p = 0 := by
-  rw [runningFrom]
-  split
-  · rename_i hp
-    rw [h p hp, runningFrom_zero h (p + 1)]
-    simp
-  · rfl
-termination_by ts.length - p
-
-/-- A queue where nothing runs, every ticket writes its repository and every limit is at least
-one: some ticket starts. -/
-theorem idle_queue_starts (h0 : 0 < tickets.length)
-    (hall : ∀ k < tickets.length, tickets.val[k]!.started = false ∧
-      tickets.val[k]!.repo.isSome ∧ 1 ≤ lim machine tickets.val[k]!) :
-    ∃ i : Usize, decide.may_start tickets i machine now = ok true := by
-  by_cases hx : tickets.val[0]!.exclusive = true
-  · exact ⟨0#usize, head_exclusive_starts h0 hx⟩
-  · have hzero : running machine tickets.val = 0 := by
-      apply runningFrom_zero
+      refine ⟨hcb', ?_⟩
       intro k hk
-      have := hall k hk
-      rw [get_bang _ _ hk] at this
-      simp [isRunning, this.1, Option.isSome_iff_ne_none.mp this.2.1]
-    have hc : candidate machine tickets.val (running machine tickets.val) 0 := by
-      refine ⟨h0, (hall 0 h0).1, (hall 0 h0).2.1, fun q hq => ?_, ?_⟩
-      · have : q = 0 := by omega
-        subst this; simpa using hx
-      · rw [hzero]; exact (hall 0 h0).2.2
-    obtain ⟨i, hi, -⟩ := some_candidate_starts (now := now) hc
-    exact ⟨i, hi⟩
+      exact hmin k ((candidate_congr hal').mpr hk)
+    refine WP.spec_mono (may_start_spec tickets b machine now last hbl) ?_
+    intro v hv
+    exact hv.mpr hs
 
-/-! ## (3) Priority and aged tickets first, in queue order -/
-
-/-- If any candidate is urgent (a priority ticket, or one whose owner ages it that has waited
-AGED_SECONDS), the ticket that starts is urgent too. -/
-theorem urgent_first {i : Usize} {j : Nat}
-    (h : decide.may_start tickets i machine now = ok true)
-    (hxi : tickets.val[i.val]!.exclusive = false) (hri : tickets.val[i.val]!.repo.isSome)
-    (hc : candidate machine tickets.val (running machine tickets.val) j)
-    (hu : urgent now tickets.val[j]! = true) : urgent now tickets.val[i.val]! = true := by
-  have si := (starts_of_ok h).mp rfl
-  obtain ⟨r, hr⟩ := Option.isSome_iff_exists.mp hri
-  simp only [starts, hxi, hr, Bool.false_eq_true, ite_false] at si
-  have hb := si.2 j hc
-  unfold before rank at hb
-  by_contra hn
-  simp only [hu, hn, Bool.false_eq_true, ite_true, ite_false] at hb
-  omega
-
-/-- Among urgent candidates, the earliest in the queue starts. -/
-theorem urgent_in_queue_order {i : Usize} {j : Nat}
-    (h : decide.may_start tickets i machine now = ok true)
-    (hxi : tickets.val[i.val]!.exclusive = false) (hri : tickets.val[i.val]!.repo.isSome)
-    (hc : candidate machine tickets.val (running machine tickets.val) j) (hj : j ≠ i.val)
-    (hui : urgent now tickets.val[i.val]! = true) (huj : urgent now tickets.val[j]! = true) :
-    i.val < j := by
-  have si := (starts_of_ok h).mp rfl
-  obtain ⟨r, hr⟩ := Option.isSome_iff_exists.mp hri
-  simp only [starts, hxi, hr, Bool.false_eq_true, ite_false] at si
-  have hb := si.2 j hc
-  unfold before rank at hb
-  simp only [hui, huj, ite_true] at hb
-  omega
-
-/-! ## (4) Fair order between repositories -/
-
-/-- Among candidates that are not urgent, the one whose repository runs the fewest tickets
-starts, the earlier one first among equals. -/
-theorem fewest_running_repository_first {i : Usize} {j : Nat}
-    (h : decide.may_start tickets i machine now = ok true)
-    (hxi : tickets.val[i.val]!.exclusive = false) (hri : tickets.val[i.val]!.repo.isSome)
-    (hc : candidate machine tickets.val (running machine tickets.val) j) (hj : j ≠ i.val)
-    (hui : urgent now tickets.val[i.val]! = false) (huj : urgent now tickets.val[j]! = false) :
-    repoLoad machine tickets.val tickets.val[i.val]! < repoLoad machine tickets.val tickets.val[j]! ∨
-      (repoLoad machine tickets.val tickets.val[i.val]! = repoLoad machine tickets.val tickets.val[j]! ∧
-        i.val < j) := by
-  have si := (starts_of_ok h).mp rfl
-  obtain ⟨r, hr⟩ := Option.isSome_iff_exists.mp hri
-  simp only [starts, hxi, hr, Bool.false_eq_true, ite_false] at si
-  have hb := si.2 j hc
-  unfold before rank at hb
-  simp only [hui, huj, Bool.false_eq_true, ite_false] at hb
-  omega
+/-- An exclusive ticket at the head of the queue starts. -/
+theorem head_exclusive_starts (tickets : Slice Ticket) (machine : Usize) (now : Option U64) (last : Bool)
+    (h0 : 0 < tickets.length) (hx : tickets.val[0]!.exclusive = true) :
+    decide.may_start tickets 0#usize machine now last ⦃ b => b = true ⦄ := by
+  refine WP.spec_mono (may_start_spec tickets 0#usize machine now last (by simpa using h0)) ?_
+  intro v hv
+  apply hv.mpr
+  have h0' : (0#usize).val = 0 := by simp
+  rw [h0']
+  simp only [starts, hx, ite_true]
 
 end heavy_queue.spec

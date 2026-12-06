@@ -55,12 +55,26 @@ def runIn (machine : Usize) (ts : List Ticket) (r : Usize) : Nat := runInFrom ma
 /-- AGED_SECONDS in ticks of 2^-22 seconds. -/
 def AGED : Nat := 3600 * 2 ^ 22
 
-/-- A priority ticket, or one whose owner ages it and that has waited AGED. Written as an
-addition, since `Nat` subtraction stops at zero. -/
-def urgent (now : Option U64) (t : Ticket) : Bool :=
-  t.priority || (t.ages && match now with
+/-- The owner ages the ticket and it has waited AGED. Written as an addition, since `Nat`
+subtraction stops at zero. -/
+def aged (now : Option U64) (t : Ticket) : Bool :=
+  t.ages && match now with
     | none => false
-    | some n => decide (t.enqueued.val + AGED ≤ n.val))
+    | some n => decide (t.enqueued.val + AGED ≤ n.val)
+
+/-- The tier: 0 for a priority ticket, 1 for one that waited AGED, 2 for the rest. -/
+def tierOf (now : Option U64) (t : Ticket) : Nat :=
+  if t.priority then 0 else if aged now t then 1 else 2
+
+/-- How many tickets at positions `p` and after are running priority tickets. -/
+def priorityFrom (machine : Usize) (ts : List Ticket) (p : Nat) : Nat :=
+  if h : p < ts.length then
+    (if isRunning machine p ts[p] && ts[p].priority then 1 else 0) + priorityFrom machine ts (p + 1)
+  else 0
+termination_by ts.length - p
+
+/-- How many running tickets are priority tickets. -/
+def priorityRunning (machine : Usize) (ts : List Ticket) : Nat := priorityFrom machine ts 0
 
 /-- The running tickets of `t`'s repository. -/
 def repoLoad (machine : Usize) (ts : List Ticket) (t : Ticket) : Nat :=
@@ -68,28 +82,48 @@ def repoLoad (machine : Usize) (ts : List Ticket) (t : Ticket) : Nat :=
   | some r => runIn machine ts r
   | none => 0
 
-/-- The rank of `may_start`: 0 when urgent, otherwise 1 + the repository's running tickets. -/
-def rank (machine : Usize) (now : Option U64) (ts : List Ticket) (k : Nat) : Nat :=
-  if urgent now ts[k]! then 0 else 1 + repoLoad machine ts ts[k]!
+/-- What the order compares inside a tier: nothing in the tier of tickets that waited AGED, which
+goes by queue order alone, and the repository's running tickets in the others. -/
+def loadOf (machine : Usize) (now : Option U64) (ts : List Ticket) (k : Nat) : Nat :=
+  if tierOf now ts[k]! = 1 then 0 else repoLoad machine ts ts[k]!
 
-/-- Ticket `k` is one the fair order may choose, given `run` running tickets: it waits, writes a
-repository, no exclusive ticket is at or ahead of it, and its own limit leaves room. -/
-def candidate (machine : Usize) (ts : List Ticket) (run : Nat) (k : Nat) : Prop :=
+/-- Ticket `k` waits, writes a repository, no exclusive ticket is at or ahead of it, and its own
+limit leaves room, given `run` running tickets. -/
+def hasRoom (machine : Usize) (ts : List Ticket) (run : Nat) (k : Nat) : Prop :=
   k < ts.length ∧ ts[k]!.started = false ∧ ts[k]!.repo.isSome ∧
   (∀ q ≤ k, ts[q]!.exclusive = false) ∧ run < lim machine ts[k]!
 
-/-- `a` comes no later than `b` in the order (rank, position). -/
+/-- A ticket that waited AGED waits with room. -/
+def agedWaiting (machine : Usize) (now : Option U64) (ts : List Ticket) (run : Nat) : Prop :=
+  ∃ k, hasRoom machine ts run k ∧ tierOf now ts[k]! = 1
+
+/-- Priority tickets may take a slot: fewer than `machine - 1` of them run (so one slot stays for
+the other tiers), and with one slot, not right after a priority start (`last`) while a ticket
+that waited AGED waits. -/
+def prioAllowed (machine : Usize) (now : Option U64) (ts : List Ticket) (run : Nat) (last : Bool) : Prop :=
+  if 2 ≤ machine.val then priorityRunning machine ts + 1 < machine.val
+  else ¬ (last = true ∧ agedWaiting machine now ts run)
+
+/-- Ticket `k` may be chosen: it has room, and when it is a priority ticket, priority tickets may
+take a slot (`al`). -/
+def candidate (machine : Usize) (now : Option U64) (ts : List Ticket) (run : Nat) (al : Prop) (k : Nat) : Prop :=
+  hasRoom machine ts run k ∧ (tierOf now ts[k]! = 0 → al)
+
+/-- `a` comes no later than `b` in the order (tier, load, position). -/
 def before (machine : Usize) (now : Option U64) (ts : List Ticket) (a b : Nat) : Prop :=
-  rank machine now ts a < rank machine now ts b ∨
-  (rank machine now ts a = rank machine now ts b ∧ a ≤ b)
+  tierOf now ts[a]! < tierOf now ts[b]! ∨
+  (tierOf now ts[a]! = tierOf now ts[b]! ∧
+    (loadOf machine now ts a < loadOf machine now ts b ∨
+      (loadOf machine now ts a = loadOf machine now ts b ∧ a ≤ b)))
 
 /-- The rule `may_start` must follow, said declaratively. -/
-def starts (machine : Usize) (now : Option U64) (ts : List Ticket) (i : Nat) : Prop :=
+def starts (machine : Usize) (now : Option U64) (last : Bool) (ts : List Ticket) (i : Nat) : Prop :=
   if ts[i]!.exclusive then i = 0
   else match ts[i]!.repo with
     | none => i < lim machine ts[i]! ∧ ∀ q < i, ts[q]!.exclusive = false
     | some _ =>
-      candidate machine ts (running machine ts) i ∧
-      ∀ k, candidate machine ts (running machine ts) k → before machine now ts i k
+      candidate machine now ts (running machine ts) (prioAllowed machine now ts (running machine ts) last) i ∧
+      ∀ k, candidate machine now ts (running machine ts) (prioAllowed machine now ts (running machine ts) last) k →
+        before machine now ts i k
 
 end heavy_queue.spec
