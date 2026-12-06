@@ -21,12 +21,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN useradd -m -s /bin/bash runner && mkdir -p /cache && chown runner:runner /cache
 USER runner
 ENV HOME=/home/runner USER=runner LOGNAME=runner PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    RUSTUP_AUTO_INSTALL=0
+    RUSTUP_AUTO_INSTALL=0 RUSTUP_TOOLCHAIN=${RUST_STABLE}
+# RUSTUP_TOOLCHAIN overrides the repository's rust-toolchain.toml (`channel =
+# "stable"`), so every run uses the release pinned here and no other is fetched.
 RUN curl -fsSL -o /tmp/rustup-init https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/aarch64-unknown-linux-gnu/rustup-init \
  && echo "${RUSTUP_INIT_SHA256}  /tmp/rustup-init" | sha256sum -c - \
- && chmod +x /tmp/rustup-init && /tmp/rustup-init -y --no-update-default-toolchain --profile minimal --default-toolchain stable -c clippy,rustfmt -t thumbv7em-none-eabihf \
+ && chmod +x /tmp/rustup-init && /tmp/rustup-init -y --no-update-default-toolchain --profile minimal --default-toolchain ${RUST_STABLE} -c clippy,rustfmt -t thumbv7em-none-eabihf \
  && rm /tmp/rustup-init \
- && rustc --version | grep -q "^rustc ${RUST_STABLE} " \
+ && rustc --version | grep -q "^rustc ${RUST_STABLE} " && cargo clippy --version && cargo fmt --version \
  && git clone -q --depth 1 --branch v2.0.0 https://github.com/apache/pekko /home/runner/pekko-v2.0.0 \
  && test "$(git -C /home/runner/pekko-v2.0.0 rev-parse HEAD)" = "${PEKKO_COMMIT}"
 COPY inner.sh /usr/local/bin/heavy-queue-remote-check-inner
