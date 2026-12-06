@@ -63,8 +63,9 @@ pub fn running_in_repo(tickets: &[Ticket], machine: usize, repo: usize) -> usize
     let mut count = 0;
     let mut position = 0;
     while position < tickets.len() {
-        if is_running(&tickets[position], position, machine) {
-            match tickets[position].repo {
+        let ticket = &tickets[position];
+        if is_running(ticket, position, machine) {
+            match ticket.repo {
                 Some(other) => {
                     if other == repo {
                         count += 1;
