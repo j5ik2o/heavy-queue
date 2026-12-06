@@ -236,11 +236,11 @@ M1a は答えが変わらない書き換えで、Python との食い違いも破
 
 | まとまり | 試験 | 行き先 |
 |---|---|---|
-| 規則（`may_start`・`next_index` を直接呼ぶ） | 年を取らない持ち主の札、1時間待った札、優先の札、独占の札、少なく頼んだ札、旧版の札、1530 の列、1つのリポジトリ、混ざった写し、古い持ち主の札を飛ばす、など 12 本 | Lean の証明と `parity/parity.py`（skip を含む）。混ざった写しと飛ばしは `test_decider.py` の実プロセスの試験 |
+| 規則（`may_start`・`next_index` を直接呼ぶ） | 年を取らない持ち主の札、1時間待った札、優先の札、独占の札、少なく頼んだ札、旧版の札、1530 の列、1つのリポジトリ、混ざった写し、古い持ち主の札を飛ばす、など 11 本 | Lean の証明と `parity/parity.py`（skip を含む）。混ざった写しと飛ばしは `test_decider.py` の実プロセスの試験 |
 | 札のファイル（`mark_positional`・`live_tickets`） | 位置の札の書き換え、1858 の行き詰まり、書き換えた札の上限、新しい札の ages | `test_decider.py` に移した |
-| ps（`elapsed_seconds`・`command_starts`・`with_running_owners`） | 3 本 | `src/processes.rs` の試験と、判定役の status |
+| ps（`elapsed_seconds`・`command_starts`・`with_running_owners`） | etime の読み方、待つ持ち主の助手、リポジトリを書く札は印だけで始まる、の 3 本 | `src/processes.rs` の試験に移した |
 | 入れ方 | 入れたリンクがモジュールを読む | `test_install_and_rollback_switch_the_link_without_loading_an_agent` |
-| status の時刻 | 持ち主の子から始まりの時刻を取る | Rust の status に移した（`command_starts`）。この1本は試験を移していない |
+| status の時刻 | 走り始めた時刻を並んだ時刻と分けて出す、持ち主の子から始まりの時刻を取る | 前者は `test_decider.py` に移した。後者は Rust の status に同じ処理（`command_starts`）を移したが、試験は移していない |
 
 Quint や Veil でのやりとりのモデルは書いていない（任意の項目）。やりとりはファイルと lock だけで、実プロセスの試験で、止まりの再現、再起動、持ち主の死を確かめた。
 

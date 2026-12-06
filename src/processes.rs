@@ -143,4 +143,28 @@ mod tests {
         assert_eq!(unqueued(&table, &HashSet::new()), vec![10]);
         assert_eq!(elapsed_seconds("1:2:3:4"), None);
     }
+
+    fn ticket(pid: i64, repo: Option<&str>) -> TicketFile {
+        TicketFile {
+            name: format!("{pid}.ticket"), pid, worktree: "/w".into(), enqueued: 0.0, exclusive: false,
+            requested: None, legacy: repo.is_none(), started: false, repo: repo.map(String::from), began: None,
+            priority: None, ages: false, decider: false,
+        }
+    }
+
+    #[test]
+    fn a_waiting_owners_helpers_are_not_its_command() {
+        let table = parse_processes("20 1 01:00 python3\n21 20 00:05 ps\n22 20 00:03 git\n23 1 02:00 python3\n24 23 00:10 cargo\n");
+        let starts = command_starts(&table, 1000.0);
+        assert!(!starts.contains_key(&20));
+        assert_eq!(starts[&23], Some(990.0));
+    }
+
+    #[test]
+    fn only_an_older_copys_ticket_runs_by_its_owners_child() {
+        let starts = HashMap::from([(30, Some(5.0)), (31, Some(6.0))]);
+        let marked = with_running_owners(vec![ticket(30, None), ticket(31, Some("o/r"))], &starts);
+        assert_eq!((marked[0].started, marked[0].began), (true, Some(5.0)));
+        assert!(!marked[1].started);
+    }
 }
