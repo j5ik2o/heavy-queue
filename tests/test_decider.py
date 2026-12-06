@@ -225,7 +225,7 @@ class DeciderTest(unittest.TestCase):
         self.start("a")
         wait_until(lambda: self.started() == ["a"])
         record = json.loads(self.tickets()[0].read_text())
-        self.assertEqual((record["ages"], record["decider"]), (True, True))
+        self.assertEqual((record["ages"], record["decider"], record["confirms"]), (True, True, True))
         self.assertIsNotNone(self.decider_pid())
 
     def test_a_restarted_decider_keeps_the_running_and_waiting_tickets(self) -> None:
@@ -321,6 +321,46 @@ class DeciderTest(unittest.TestCase):
         self.assertIn(f"判定役: pid {self.decider_pid()}", listing)
         self.assertIn("実行中: pid", listing)
         self.assertIn("順番待ち 1 番目: pid", listing)
+
+    # The tiered rule (元帥 2026-12-07): priority, then waited over an hour, then the rest.
+
+    def client_ticket(self, number: int, name: str, repo: str, waited: float, priority: str | None = None) -> Path:
+        path = self.write_ticket(number, {
+            "pid": 100 + number, "worktree": name, "enqueued": time.time() - waited, "exclusive": False,
+            "requested": None, "repo": repo, "priority": priority, "ages": True, "decider": True,
+        })
+        self.hold(path)
+        return path
+
+    def granted(self) -> list[str]:
+        return [json.loads(p.read_text())["worktree"] for p in self.tickets() if (self.queue / (p.name + ".started")).exists()]
+
+    def test_the_0405_queue_starts_the_priority_tickets_first_and_still_an_aged_one(self) -> None:
+        self.set_machine_limit(4)
+        running = self.client_ticket(0, "fraktor-running", "o/fraktor", 600)
+        (self.queue / (running.name + ".started")).touch()
+        for number, repo in enumerate(("o/a", "o/b", "o/c"), start=1):
+            self.client_ticket(number, f"aged-{repo[-1]}", repo, 2 * 3600)
+        self.client_ticket(4, "salp-2", "o/fraktor", 600, priority="bug:#1609")
+        self.client_ticket(5, "madtom-2", "o/fraktor", 600, priority="bug:#1604")
+        self.decider_pass()
+        self.assertEqual(sorted(self.granted()), sorted(["fraktor-running", "salp-2", "madtom-2", "aged-a"]))
+
+    def test_at_one_slot_priority_and_aged_tickets_take_turns(self) -> None:
+        self.set_machine_limit(1)
+        for number in range(3):
+            self.client_ticket(2 * number, f"aged-{number}", f"o/r{number}", 2 * 3600)
+            self.client_ticket(2 * number + 1, f"prio-{number}", "o/fraktor", 60, priority="bug:#1")
+        order = []
+        for _ in range(6):
+            self.decider_pass()
+            started = [p for p in self.tickets() if (self.queue / (p.name + ".started")).exists()]
+            self.assertEqual(len(started), 1)
+            order.append(json.loads(started[0].read_text())["worktree"])
+            # The run ends: its owner removes the ticket and the marker.
+            (self.queue / (started[0].name + ".started")).unlink()
+            started[0].unlink()
+        self.assertEqual([name.split("-")[0] for name in order], ["prio", "aged", "prio", "aged", "prio", "aged"])
 
     # Ported from the Python copy's tests of its ticket module (oracle/check_pr_queue_test.py).
 

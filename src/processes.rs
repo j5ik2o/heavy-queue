@@ -148,7 +148,7 @@ mod tests {
         TicketFile {
             name: format!("{pid}.ticket"), pid, worktree: "/w".into(), enqueued: 0.0, exclusive: false,
             requested: None, legacy: repo.is_none(), started: false, repo: repo.map(String::from), began: None,
-            priority: None, ages: false, decider: false,
+            priority: None, ages: false, decider: false, confirms: false,
         }
     }
 

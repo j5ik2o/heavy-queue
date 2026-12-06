@@ -176,6 +176,7 @@ def enqueue(
         record = {
             "pid": pid, "worktree": worktree, "enqueued": time.time(), "exclusive": exclusive,
             "requested": requested, "repo": repo, "priority": priority, "ages": True, "decider": True,
+            "confirms": True,
         }
         json.dump(record, handle)
         handle.flush()

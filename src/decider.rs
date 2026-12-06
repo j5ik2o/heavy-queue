@@ -167,7 +167,7 @@ impl Decider {
     /// lock and only while its marker exists, so no command runs uncounted.
     fn take_back_unconfirmed(&mut self, dir: &Path, tickets: &mut [TicketFile]) -> std::io::Result<()> {
         let now = now_seconds();
-        for t in tickets.iter_mut().filter(|t| t.decider && t.started) {
+        for t in tickets.iter_mut().filter(|t| t.decider && t.confirms && t.started) {
             let path = dir.join(&t.name);
             let unconfirmed = !tickets::running_marker(&path).exists();
             if unconfirmed && t.began.is_some_and(|began| now - began >= START_UNCONFIRMED.as_secs_f64()) {
