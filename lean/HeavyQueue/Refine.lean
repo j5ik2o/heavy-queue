@@ -806,9 +806,8 @@ theorem chosen_loop_spec (tickets : Slice Ticket) (machine : Usize) (now : Optio
       have hx' : tickets.val[position.val]!.exclusive = false := by rw [hget]; simpa using hx
       have hroomiff := hasRoom_at (machine := machine) (run := running.val) hinv.2.1 hx' hql
       rw [hget] at hroomiff
-      have hnext : (do
-          let b ← decide.has_room tickets t machine running
-          if b = true then
+      step with has_room_spec as ⟨b, hb⟩
+      have hnext : (if b = true then
             match t.repo with
             | none => ok (best, bt, bl)
             | some repo => do
@@ -826,7 +825,6 @@ theorem chosen_loop_spec (tickets : Slice Ticket) (machine : Usize) (now : Optio
               else ok (best, bt, bl)
           else ok (best, bt, bl))
           ⦃ s => ChosenInv machine now tickets.val running.val allowed s.1 s.2.1 s.2.2 (position.val + 1) ⦄ := by
-        step with has_room_spec as ⟨b, hb⟩
         split
         · rename_i hbt
           have hroom : hasRoom machine tickets.val running.val position.val := hroomiff.mpr (hb.mp hbt)

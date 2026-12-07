@@ -231,7 +231,7 @@ theorem kind_does_not_block_others (tickets : Slice Ticket) (machine : Usize) (n
       decide.may_start tickets i machine now last ⦃ b => b = true ⦄ := by
   have hcj : candidate machine now tickets.val (running machine tickets.val)
       (prioAllowed machine now tickets.val (running machine tickets.val) last) j :=
-    ⟨hj, fun h0 => by rw [(tier_zero_iff _).mp h0] at hpj; exact absurd hpj Bool.true_ne_false⟩
+    ⟨hj, fun h0 => by rw [(tier_zero_iff _).mp h0] at hpj; simp at hpj⟩
   obtain ⟨i, hil, hci, hstart⟩ := some_candidate_starts tickets machine now last hcj
   refine ⟨i, hil, ?_, hstart⟩
   intro hia

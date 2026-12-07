@@ -79,7 +79,7 @@ heavy-queue-quint-verify -- <quint verify の引数>     # Spark で流す入口
 
 | 確かめ | 結果 |
 |---|---|
-| `parity/parity.py`（参考実装 `kind_rule.py` と Rust、すべての添字） | 243,000 本、1,311,505 か所で食い違い 0。うち種類の札のある列 53,987 本、種類が走っていて待つ札のある列 25,661 本。種類の札の無い列で `kind_rule` と `tiered_rule` の食い違い 0、ふつうの列で `tiered_rule` と固定した前の規則の食い違い 0 |
+| `parity/parity.py`（参考実装 `kind_rule.py` と Rust、すべての添字） | 245,000 本、1,319,492 か所で食い違い 0。うち種類の札のある列 55,987 本、種類が走っていて待つ札のある列 27,661 本。種類の札の無い列で `kind_rule` と `tiered_rule` の食い違い 0、ふつうの列で `tiered_rule` と固定した前の規則の食い違い 0 |
 | `src/bin/check-properties.rs`（定理の文を `decide.rs` を借りずに書き直し、乱数の列に当てる） | 20 万本で破れた性質なし（`one_per_kind`・`kind_does_not_block_others` を含む） |
 | `tests/pass_property.rs`（判定役の1回の判定、乱数の札のファイル 400 組） | 1回の判定で同じ種類を2本始めない。走っている種類の札がいれば、その種類は始めない |
 | `tests/test_decider.py`（実プロセス、27 本） | 全部通る。種類の札で足した6本：2本目の Lean は1本目が終わるまで待ち、その間に Apalache と普通の札が始まる／先頭の Lean の札が後ろを止めない／手で書いた優先つきの種類の札は優先なしで判定される／入れ子は親が同じ種類か独占のときだけ／`--kind` と `--priority`・`--exclusive`・知らない種類は終了コード 2 で札を書かない |
@@ -89,17 +89,22 @@ heavy-queue-quint-verify -- <quint verify の引数>     # Spark で流す入口
 
 ### わざと壊した規則
 
-`scripts/mutants.py` の突き合わせ（各 4,000 本×生成器）と性質の検査（10 万本）。結果は `results/kinds/mutants-parity.md`。Lean の列は下の Lean の節。
+`scripts/mutants.py` で、抽出と Lean の証明（`results/kinds/mutants-lean.md`）、突き合わせ（各 4,000 本×生成器）と性質の検査（10 万本、`results/kinds/mutants-parity.md`）を通した。
 
-| 版 | 書き換え | 食い違い | 破れた性質 |
-|---|---|---|---|
-| M0 | なし（対照） | 0 | なし |
-| K1 | 同じ種類を2本始める（`kind_free` が常に真） | 650 | `one_per_kind` ほか |
-| K2 | 種類が走っていて待つ札が、独占の札のように後ろを止める | 674 | `kind_does_not_block_others`・`some_candidate_starts` ほか |
-| K3 | 種類が走っていて待つ札を、待っている札に数える | 1（最後の1枠の形の生成器を足した後の値は Lean の節） | `some_candidate_starts` |
-| K4 | 種類を数えるのに旧版の札（位置で走る札）を数えない | 92 | `one_per_kind` ほか |
+| 版 | 書き換え | Lean | 食い違い | 破れた性質 |
+|---|---|---|---|---|
+| M0 | なし（対照） | 通る（訳も同じ） | 0 | なし |
+| K1 | 同じ種類を2本始める（`kind_free` が常に真） | 通らない（`kind_free_spec` ほか） | 650 | `one_per_kind` ほか |
+| K2 | 種類が走っていて待つ札が、独占の札のように後ろを止める | 通らない（`chosen_loop_spec`） | 674 | `kind_does_not_block_others`・`some_candidate_starts` ほか |
+| K3 | 種類が走っていて待つ札を、待っている札に数える | 通らない（`waiting_loop_spec`） | 2,001 | `some_candidate_starts` |
+| K4 | 種類を数えるのに旧版の札（位置で走る札）を数えない | 通らない（`running_of_kind_loop_spec`） | 92 | `one_per_kind` ほか |
+| M1 | 上限を1つ超える（`may_start` と `has_room`） | 通らない（`has_room_spec`・`may_start_spec`） | 9,189 | `within_limit` ほか |
 
-段の規則の M1〜M9 も同じく食い違い・破れた性質が出る（M1a は答えが変わらない書き換えで、今までどおり 0）。
+K3 は最初の生成器では 51,000 本で1か所しか食い違わなかった。効くのは「最後の1枠で、走っているのが優先の札だけ」の形なので、その形の生成器（`kind_slot_queues`、2,000 本）を足し、2,001 か所になった。
+
+段の規則の M2〜M9 も、突き合わせで食い違い、名前のある性質が破れる（M1a は答えが変わらない書き換えで、今までどおり 0）。M2〜M9 の Lean はこの版では流していない（書き換えた場所は種類の変更と関わらない）。
+
+Lean は `lake build` が通り、使った公理は `propext`・`Classical.choice`・`Quot.sound` だけ（`lean/Axioms.lean`、19 の定理）。`omega`・`grind`・`maxHeartbeats`・`sorry` は使っていない。全部のビルドは 22 秒で、60 秒を超える定理は無い。Lean・Charon・Aeneas は今の決まりどおり `heavy-queue run --exclusive` の札の中で流し、札は約 6 分半で返した。
 
 ## quint verify を Spark で流す入口
 
