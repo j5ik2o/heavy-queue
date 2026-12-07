@@ -35,7 +35,8 @@
 #   <owner/repo> <most of its runs at once on Spark>
 # A listed repository first waits in a list of its own with that limit, then in the
 # shared list, whose decider starts the repository with the fewest running first.
-# HQRC_COMMAND and HQRC_IMAGE_NAME stand in for the HEAD's setting, and HQRC_KIND puts
+# HQRC_COMMAND and HQRC_IMAGE_NAME stand in for the HEAD's setting, HQRC_DIRTY_PATHSPEC limits
+# the uncommitted files that send a run to the Mac to those it matches, and HQRC_KIND puts
 # the Mac fallback in `heavy-queue run --kind <kind>` (heavy-queue-quint-verify sets
 # all three; a priority is not passed with a kind, as heavy-queue refuses the two together).
 # Log of decisions: ~/.local/state/heavy-queue-remote-check/events.log
@@ -156,7 +157,8 @@ run_on_mac() {
 
 [ "${FRAKTOR_CHECK_PR_LOCAL:-}" = 1 ] && run_on_mac "FRAKTOR_CHECK_PR_LOCAL=1"
 [ -s "$config_dir/hosts" ] || run_on_mac "no hosts in $config_dir/hosts"
-[ -z "$(git status --porcelain --untracked-files=normal)" ] || run_on_mac "uncommitted or untracked files (only commits are sent)"
+# HQRC_DIRTY_PATHSPEC narrows which uncommitted files send the run to the Mac (heavy-queue-quint-verify: *.qnt).
+[ -z "$(git status --porcelain --untracked-files=normal -- "${HQRC_DIRTY_PATHSPEC:-.}")" ] || run_on_mac "uncommitted or untracked files (only commits are sent)"
 origin_url="$(git remote get-url origin)"
 case "$origin_url" in
   git@github.com:*) clone_url="https://github.com/${origin_url#git@github.com:}" ;;

@@ -66,6 +66,8 @@ fn a_pass_leaves_no_decider_ticket_chosen_and_starts_nothing_past_the_limit() {
             held.push(handle);
         }
         let before = live_tickets(&dir);
+        // The boundary keeps the premise of the starvation argument: no kind ticket is a priority one.
+        assert!(before.iter().all(|t| t.kind.is_none() || t.priority.is_none()), "round {round}: a kind ticket kept its priority");
         let pass = Decider::default().pass(&queue).unwrap();
         let after = live_tickets(&dir);
         let decided = decisions(&after, machine, now_seconds(), &HashSet::new(), heavy_queue::decider::last_priority(&queue));

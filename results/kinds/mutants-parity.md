@@ -1,3 +1,5 @@
+Each row: 51,000 queues; K3 reran after parity gained kind_slot_queues (53,000 queues).
+
 | mutant | change | Lean | Python parity; properties on random queues |
 |---|---|---|---|
 | M0 | baseline: no change | not run | cases 51000 indices 273442 starts 36274 mismatches 0; properties: none broken |
@@ -14,7 +16,7 @@
 | M9 | older copy's ticket one past its position limit | not run | cases 51000 indices 273442 starts 36274 mismatches 5833; properties: legacy_within_position |
 | K1 | two of a kind: a ticket whose kind runs may start | not run | cases 51000 indices 273442 starts 36274 mismatches 650; properties: one_per_kind, least_key_first |
 | K2 | a waiting ticket whose kind runs stops the order, as an exclusive ticket does | not run | cases 51000 indices 273442 starts 36274 mismatches 674; properties: some_candidate_starts, kind_does_not_block_others, least_key_first, an_aged_ticket_is_passed_only_by_priority_or_older_aged |
-| K3 | a ticket whose kind runs still counts as waiting (holds the last slot from priority tickets) | not run | cases 51000 indices 273442 starts 36274 mismatches 1; properties: some_candidate_starts |
+| K3 | a ticket whose kind runs still counts as waiting (holds the last slot from priority tickets) | not run | cases 53000 indices 281429 starts 38274 mismatches 2001; properties: some_candidate_starts |
 | K4 | the kind counts only started tickets, not older copies' tickets inside their limit | not run | cases 51000 indices 273442 starts 36274 mismatches 92; properties: one_per_kind, least_key_first |
 
 Counterexamples (the first mismatch per mutant):

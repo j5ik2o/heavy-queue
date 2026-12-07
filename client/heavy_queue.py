@@ -295,10 +295,13 @@ def run(
             )
         # Run inside the parent's slot only when the parent already keeps the kind to one at a time.
         if kind is not None and not parent.get("exclusive") and parent.get("kind") != kind:
-            raise SystemExit(
+            print(
                 f"error: heavy-queue run --kind {kind} は、種類 {kind} でも独占でもない枠の中からは走らせられません。"
                 f"外側の heavy-queue run に --kind {kind} を付けてください",
+                file=sys.stderr,
             )
+            # 2, as for a usage error: a command's own failure (a quint violation) is often 1.
+            return 2
         os.execvp(command[0], command)
     path, handle = enqueue(directory, os.getcwd(), exclusive, requested, repository(os.getcwd()), priority, kind)
     try:

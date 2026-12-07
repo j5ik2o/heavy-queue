@@ -20,8 +20,8 @@ heavy-queue-quint-verify -- <quint verify の引数>     # Spark で流す入口
 ```
 
 - 待つ側（`client/heavy_queue.py`）は札に `"kind": "lean"` を書く（`json.dump` の既定の形で、`"kind": "lean"` の空白も同じ）。`--kind` が受けるのは `lean` と `apalache` だけ。判定役は種類の名前を番号にするだけで、名前を限らない。
-- `--kind` と `--exclusive` は併用できない。`--kind` と `--priority` も併用できない（理由は「飢えない保証」）。どちらも終了コード 2 で止まり、札は書かない。
-- 入れ子。`HEAVY_QUEUE_HELD` の札の中で `heavy-queue run --kind K` を呼ぶと、親の札が独占か、親の種類が同じ K のときだけ、その場で流す（今の入れ子と同じ）。それ以外（普通の札の中、別の種類の札の中）は、`--exclusive` を普通の札の中で呼んだときと同じく断る。断らないと、普通の札の中で Lean が種類の数の外で走る。
+- `--kind` と `--exclusive` は併用できない。`--kind` と `--priority` も併用できない（理由は「飢えない保証」）。どちらも終了コード 2 で止まり、札は書かない。この前提は試験でも縛る：`tests/pass_property.rs` は種類と優先の両方を書いた札のファイルを作り、判定役が読んだ札に両方を持つものが無いことを毎回確かめる。Lean の `decide` は種類つきの優先の札にも答える一般の形のままで、この前提は Lean の性質には入れていない。
+- 入れ子。`HEAVY_QUEUE_HELD` の札の中で `heavy-queue run --kind K` を呼ぶと、親の札が独占か、親の種類が同じ K のときだけ、その場で流す（今の入れ子と同じ）。それ以外（普通の札の中、別の種類の札の中）は断り、終了コード 2 で終わる（quint の違反の 1 と分けるため）。断らないと、普通の札の中で Lean が種類の数の外で走る。
 - `--exclusive` は残す（計測・ベンチ用）。規則も今のまま。
 - status は種類の札に `[種類 lean]` を付ける。
 
@@ -104,7 +104,7 @@ K3 は最初の生成器では 51,000 本で1か所しか食い違わなかっ�
 
 段の規則の M2〜M9 も、突き合わせで食い違い、名前のある性質が破れる（M1a は答えが変わらない書き換えで、今までどおり 0）。M2〜M9 の Lean はこの版では流していない（書き換えた場所は種類の変更と関わらない）。
 
-Lean は `lake build` が通り、使った公理は `propext`・`Classical.choice`・`Quot.sound` だけ（`lean/Axioms.lean`、19 の定理）。`omega`・`grind`・`maxHeartbeats`・`sorry` は使っていない。全部のビルドは 22 秒で、60 秒を超える定理は無い。Lean・Charon・Aeneas は今の決まりどおり `heavy-queue run --exclusive` の札の中で流し、札は約 6 分半で返した。
+Lean は `lake build` が通り、使った公理は `propext`・`Classical.choice`・`Quot.sound` だけ（`lean/Axioms.lean`、19 の定理）。`omega`・`grind`・`maxHeartbeats`・`sorry` は使っていない。壊していない版（M0）を空の `.lake` から作ると、1つのファイルが 3 秒以内（Refine.lean が 2.9 秒で最長）で、60 秒を超える定理は無い。Lean・Charon・Aeneas は今の決まりどおり `heavy-queue run --exclusive` の札の中で流し、札は約 6 分半で返した。
 
 ## quint verify を Spark で流す入口
 
@@ -117,7 +117,8 @@ heavy-queue-quint-verify [--repo DIR] -- --invariant=safety --max-steps=10 specs
 - 作りは `heavy-queue-remote-check` の流れをそのまま使う。Spark の別の列で待ち、HEAD のうち origin/main に無いコミットを bundle で送り、使い捨てのコンテナで `quint verify --apalache-version=0.62.4 <引数>` を流す。結果（quint の出力と終了コード）が届いたら、それが最終で、Mac で流し直さない。最後に `heavy-queue-quint-verify: ran on spark|mac, exit N, wall Ns` を出す。
 - image は `remote-check/images/quint/Dockerfile`。quint 0.35.0 と Apalache 0.62.4（fraktor-rs の CI の `quint-verify.yml` と同じ版）。build のときに1回 `quint verify` を流して Apalache を `~/.quint` に入れておくので、流すときに取りに行かない。
 - `heavy-queue-remote-check` に足したのは3つの環境変数だけ。`HQRC_COMMAND` と `HQRC_IMAGE_NAME` が HEAD の設定（`.heavy-queue/remote-check.toml`）の代わりになり、`HQRC_KIND` が Mac に戻るときの札を `heavy-queue run --kind apalache` にする。入っている heavy-queue に `--kind` が無ければ（切り替えの前）、今の決まりの `--exclusive` で並ぶ。
-- Mac に戻るのは remote-check と同じとき（未コミット・未追跡のファイルがある、どの台も ssh に答えない・空きが足りない・枠が埋まっている・image が無い、途中で切れた）。未コミットの `.qnt` を確かめたいときは、そのまま Mac の `--kind apalache` の札で流れる。
+- Mac に戻るのは、未コミットか未追跡の `.qnt` があるとき（ほかの未コミットのファイルでは戻らない。`HQRC_DIRTY_PATHSPEC='*.qnt'`）と、remote-check と同じく Spark が使えないとき（どの台も ssh に答えない・空きが足りない・枠が埋まっている・image が無い）、結果の行が届かずに終わったとき（ssh が切れた、空きが下限を割った、OOM、1時間の timeout）。OOM で戻すのは Mac のほうがメモリが多いため。timeout でも戻るので、1時間を超える verify は Mac でもう一度流れる。今の fraktor-rs の CI の上限（`full_timeout_sec` 180 秒など）より十分長いので、そのままにした。
+- 普通の札の中（`HEAVY_QUEUE_HELD`）から呼ぶと、Mac に戻ったときの `--kind apalache` を heavy-queue が断る（終了コード 2）。札の外から呼ぶ。
 - コンテナに渡すのはコミット済みのソースの bundle だけ。フォルダ・鍵・トークン・Docker のソケットは渡さない（remote-check の決まりのまま）。メモリは既定 8 GiB（`HQRC_MEMORY_GIB`）、CPU は 8（`HQRC_CPUS`）。
 - Mac で Apalache を2本流すと、どちらもサーバーのポート 8822 を取り合って落ちることがある（fraktory の docs/tooling.md）。`--kind apalache` の同時1本で、これも起きなくなる。コンテナはそれぞれ自分のネットワークを持つので、Spark では取り合わない。
 - 試験は `remote-check/tests/test_quint.sh`（偽の ssh・heavy-queue・quint）。

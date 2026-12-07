@@ -85,6 +85,12 @@ FAKE_NO_KIND=1 FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy run "a heavy-queue wi
 echo 'module m { val x = 1 }' > "$repo/specs/m.qnt"
 run "an uncommitted spec runs on the Mac, on the worktree as is" 0 "uncommitted or untracked" "flag --kind apalache" "!ran spark" "ran on mac"
 git -C "$repo" checkout -q specs/m.qnt
+echo 'module n {}' > "$repo/specs/n.qnt"
+run "an untracked spec runs on the Mac" 0 "uncommitted or untracked" "ran on mac"
+rm "$repo/specs/n.qnt"
+echo notes > "$repo/notes.txt"; echo x >> "$repo/.heavy-queue/remote-check.toml"
+run "other uncommitted files still run on Spark" 0 "ran spark2" "ran on spark" "!uncommitted"
+rm "$repo/notes.txt"; git -C "$repo" checkout -q .heavy-queue/remote-check.toml
 ARGS="" run "no args: usage" 2 "usage: heavy-queue-quint-verify" "!queue "
 
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

@@ -430,6 +430,20 @@ class DeciderTest(unittest.TestCase):
         wait_until(lambda: "lean-2" in self.started())
         self.assertEqual(self.started()[-1], "lean-2")
 
+    def test_a_restarted_decider_still_keeps_a_second_lean_waiting(self) -> None:
+        self.set_machine_limit(3)
+        self.start("lean-1", repo="a", flags=("--kind", "lean"))
+        wait_until(lambda: self.started() == ["lean-1"])
+        self.start("lean-2", repo="b", flags=("--kind", "lean"))
+        os.kill(self.held_decider_pid(), signal.SIGKILL)
+        # The client starts a new decider, which reads the running Lean ticket from its marker.
+        wait_until(lambda: (self.decider_pid() or 0) > 0)
+        self.start("plain", repo="c")
+        wait_until(lambda: sorted(self.started()) == ["lean-1", "plain"])
+        self.hold_still(1.0, self.started())
+        self.release("lean-1")
+        wait_until(lambda: "lean-2" in self.started())
+
     def test_the_head_lean_ticket_does_not_stop_the_queue_behind_it(self) -> None:
         self.set_machine_limit(3)
         self.started_ticket(0, "lean-running", "o/a")
@@ -460,8 +474,8 @@ class DeciderTest(unittest.TestCase):
     def test_a_nested_kind_run_needs_a_parent_of_that_kind(self) -> None:
         self.set_machine_limit(2)
         repo = self.repository("a")
-        for outer, inner, code in (((), ("--kind", "lean"), 1), (("--kind", "lean"), ("--kind", "lean"), 0),
-                                   (("--kind", "apalache"), ("--kind", "lean"), 1), (("--kind", "lean"), (), 0)):
+        for outer, inner, code in (((), ("--kind", "lean"), 2), (("--kind", "lean"), ("--kind", "lean"), 0),
+                                   (("--kind", "apalache"), ("--kind", "lean"), 2), (("--kind", "lean"), (), 0)):
             nested = [sys.executable, str(CLIENT), "run", *inner, "--", sys.executable, "-c", "pass"]
             done = subprocess.run(
                 [sys.executable, str(CLIENT), "run", *outer, "--", *nested],

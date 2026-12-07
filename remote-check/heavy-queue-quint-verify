@@ -10,8 +10,12 @@
 #   heavy-queue-quint-verify [--repo DIR] -- <args of quint verify>
 #   e.g. heavy-queue-quint-verify -- --invariant=safety --max-steps=10 specs/queue.qnt
 #
-# Only the committed .qnt files of HEAD are checked (the remote-check rule: only commits
-# are sent; with uncommitted files the run falls back to the Mac, on the worktree as is).
+# The .qnt files of HEAD are checked: only commits are sent. An uncommitted or untracked .qnt
+# file sends the run to the Mac, on the worktree as is; other uncommitted files do not.
+# Call it outside a heavy-queue ticket: inside a plain one, heavy-queue refuses the Mac's
+# `--kind apalache` (exit 2), as Apalache would run there outside one-at-a-time.
+# A run Spark ends without a result (ssh cut, memory floor, out of memory, the hour's timeout)
+# falls back to the Mac as remote-check does; a result from quint is final.
 # Nothing else (folders of the Mac or of Spark, keys, tokens, the Docker socket) reaches
 # the container. Memory and cores: HQRC_MEMORY_GIB (default 8 here) and HQRC_CPUS (8).
 set -uo pipefail
@@ -35,7 +39,7 @@ repo="$(cd "${repo:-.}" && git rev-parse --show-toplevel)" || exit 2
 mkdir -p "$state_dir"
 since=$(wc -l < "$state_dir/events.log" 2>/dev/null || echo 0)
 t0=$SECONDS
-HQRC_MEMORY_GIB="${HQRC_MEMORY_GIB:-8}" HQRC_COMMAND="quint verify --apalache-version=$APALACHE_VERSION \"\$@\"" HQRC_IMAGE_NAME=quint HQRC_KIND=apalache \
+HQRC_MEMORY_GIB="${HQRC_MEMORY_GIB:-8}" HQRC_DIRTY_PATHSPEC='*.qnt' HQRC_COMMAND="quint verify --apalache-version=$APALACHE_VERSION \"\$@\"" HQRC_IMAGE_NAME=quint HQRC_KIND=apalache \
   "$self_dir/heavy-queue-remote-check" --repo "$repo" "$@"
 rc=$?
 where=spark
