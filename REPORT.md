@@ -475,3 +475,9 @@ Quint や Veil でのやりとりのモデルは書いていない（任意の�
 ```
 
 `running` はその判定のときの規則の数える走っている数（始めた札・自分の上限の内の位置にある旧版の札）、`limit` は機械全体の上限。始めた理由は `priority`・`waited over an hour`・`fair order`・`exclusive ticket at the head of the queue`・`older copy's ticket inside its limit by position` のどれか。
+
+---
+
+# 種類の札（lean・apalache）と quint verify の Spark（2026-12-07）
+
+設計・規則・飢えない保証・確かめ・切り替えは `docs/kind-tickets.md`、呼び出し側の変更（issue の下書き）は `docs/kind-tickets-callers.md` にある。

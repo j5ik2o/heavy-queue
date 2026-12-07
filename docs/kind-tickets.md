@@ -75,6 +75,32 @@ heavy-queue-quint-verify -- <quint verify の引数>     # Spark で流す入口
 - 強めた性質：`some_candidate_starts` は、始まる札が候補であることも返すようにした（`kind_does_not_block_others` の証明に使う）。
 - そのまま保たれる性質：`within_limit`・`one_at_a_time`・`exclusive_only_at_head`・`never_passes_exclusive`・`legacy_within_position`・`priority_within_share`・`no_priority_past_share`・`last_slot_kept_for_others`・`least_key_first`・`aged_passed_only_by_priority_or_older`・`head_exclusive_starts`。どれも外していない。`hasRoom` が強くなったので、`hasRoom` を仮定に持つ性質（最後の1枠、60分超え）は「種類の空いた札」についての性質になる。
 
+## 確かめたこと
+
+| 確かめ | 結果 |
+|---|---|
+| `parity/parity.py`（参考実装 `kind_rule.py` と Rust、すべての添字） | 243,000 本、1,311,505 か所で食い違い 0。うち種類の札のある列 53,987 本、種類が走っていて待つ札のある列 25,661 本。種類の札の無い列で `kind_rule` と `tiered_rule` の食い違い 0、ふつうの列で `tiered_rule` と固定した前の規則の食い違い 0 |
+| `src/bin/check-properties.rs`（定理の文を `decide.rs` を借りずに書き直し、乱数の列に当てる） | 20 万本で破れた性質なし（`one_per_kind`・`kind_does_not_block_others` を含む） |
+| `tests/pass_property.rs`（判定役の1回の判定、乱数の札のファイル 400 組） | 1回の判定で同じ種類を2本始めない。走っている種類の札がいれば、その種類は始めない |
+| `tests/test_decider.py`（実プロセス、27 本） | 全部通る。種類の札で足した6本：2本目の Lean は1本目が終わるまで待ち、その間に Apalache と普通の札が始まる／先頭の Lean の札が後ろを止めない／手で書いた優先つきの種類の札は優先なしで判定される／入れ子は親が同じ種類か独占のときだけ／`--kind` と `--priority`・`--exclusive`・知らない種類は終了コード 2 で札を書かない |
+| `cargo test` | 全部通る（種類の札の `priority` を捨てる読み方を含む） |
+| `remote-check/tests/test_quint.sh`・`test_entry.sh` | 全部通る |
+| Spark で実際に流す（fraktor-rs 020a2132a の手元の写し） | CI の一覧にある `actor_event_bus_order`（`--invariant=invariant --max-steps=5`）は spark2 で exit 0、22 秒。不変条件をわざと壊してコミットした写しは spark1 で反例を出して exit 1、22 秒。Mac では流し直していない |
+
+### わざと壊した規則
+
+`scripts/mutants.py` の突き合わせ（各 4,000 本×生成器）と性質の検査（10 万本）。結果は `results/kinds/mutants-parity.md`。Lean の列は下の Lean の節。
+
+| 版 | 書き換え | 食い違い | 破れた性質 |
+|---|---|---|---|
+| M0 | なし（対照） | 0 | なし |
+| K1 | 同じ種類を2本始める（`kind_free` が常に真） | 650 | `one_per_kind` ほか |
+| K2 | 種類が走っていて待つ札が、独占の札のように後ろを止める | 674 | `kind_does_not_block_others`・`some_candidate_starts` ほか |
+| K3 | 種類が走っていて待つ札を、待っている札に数える | 1（最後の1枠の形の生成器を足した後の値は Lean の節） | `some_candidate_starts` |
+| K4 | 種類を数えるのに旧版の札（位置で走る札）を数えない | 92 | `one_per_kind` ほか |
+
+段の規則の M1〜M9 も同じく食い違い・破れた性質が出る（M1a は答えが変わらない書き換えで、今までどおり 0）。
+
 ## quint verify を Spark で流す入口
 
 `remote-check/heavy-queue-quint-verify`（`remote-check/install.sh` が `~/.local/bin` に入れる）。
