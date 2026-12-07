@@ -145,10 +145,25 @@ heavy-queue-quint-verify [--repo DIR] -- --invariant=safety --max-steps=10 specs
 - 並んでいる札は、`bootout` から `bootstrap` までの間、判定役がいない。待つ側は2秒ごとに確かめ、判定役がいなければその場の判定役を起こす。実行ファイルは `bootout` の前に置き換えてあるので、起きるのは新しい判定役。常駐が起きれば 250 ms 以内に引き継ぐ。
 - 入れ替えの前から待っている待つ側のプロセスは古い Python のままだが、判定はしないので、新しい判定役がそのまま捌く。古い待つ側は `--kind` の札を作れないので、切り替えの直後は種類の札は無い。
 
+### 切り替えた後の1時間（元帥 msg_c490a8f5d712）
+
+切り替えの直後に、別の端末で流す。
+
+```sh
+scripts/watch-kinds.sh 3600 5 > ~/heavy-queue-watch-$(date +%Y%m%d-%H%M).tsv
+```
+
+5秒ごとに、列のディレクトリの始まった札（`.started` のある札）を種類ごとに数え、`sysctl -n kern.num_files` と一緒に1行ずつ書く。終わると標準エラーに「種類ごとの同時の最大と kern.num_files の最大」を出し、どれかの種類が2本以上になった瞬間があれば終了コード 1 で終わる。読むのはファイルと sysctl だけで、何も変えない。判定役のログ（`decider-events.log`）は始めた行しか無く、終わった時刻が分からないので、同時の本数はログからではなく列のディレクトリから数える。
+
 ### 戻し方
 
-`scripts/rollback.sh` は待つ側の付け替えと LaunchAgent の停止だけをする（今と同じ）。判定役の版を戻すときは、前の版のコミットで `cargo build --release` と `scripts/install.sh` を流す。
+戻し方は2つある。
 
-注意が1つある。前の版の判定役は札の `"kind"` を読まないので、種類の札を普通の札として扱い、Lean が同時に何本も始まりうる。戻すのは、`heavy-queue status` に `[種類 …]` の札が無いときにする。呼び出し側を先に `--exclusive` に戻すか、種類の札が終わるのを待つ。戻した後に `--kind` を使う呼び出しは、前の版の待つ側が終了コード 2 で断るので、黙って種類の数の外で流れることはない。
+- 1つ前の版（main、種類の札の無い判定役）に戻す。`git checkout 18f082c && cargo build --release && bash scripts/install.sh`。判定役の常駐が入れ替わるだけで、走っている札は止まらない（入れ替えと同じ理由）。
+- `scripts/rollback.sh`。待つ側のリンクを `check_pr_queue.py`（自分で判定する Python の写し）に戻し、LaunchAgent を止める。判定役より前の作りまで戻る。
+
+どちらでも、前の版は札の `"kind"` を読まないので、種類の札を普通の札として扱い、Lean が同時に何本も始まりうる。戻すのは、`heavy-queue status` に `[種類 …]` の札が無いときにする。呼び出し側を先に `--exclusive` に戻すか、種類の札が終わるのを待つ。戻した後に `--kind` を使う呼び出しは、前の版の待つ側が知らない引数として終了コード 2 で断るので、黙って種類の数の外で流れることはない。
+
+`rollback.sh` は別のフォルダで試した（`HEAVY_QUEUE_LIB`・`HEAVY_QUEUE_BIN`・`HEAVY_QUEUE_AGENTS` を一時ディレクトリにし、`--no-launchd`）。`install.sh` の後はリンクが `heavy_queue.py` を指し、その `run --help` に `--kind` がある。`rollback.sh` の後はリンクが `check_pr_queue.py` を指し、plist が消え、判定役の実行ファイルは残る。試験 `test_install_and_rollback_switch_the_link_without_loading_an_agent` も同じことを確かめる。
 
 remote-check は `remote-check/rollback.sh` で前の版に戻る。前の版には `heavy-queue-quint-verify` が無いので、そのリンクも消す。
