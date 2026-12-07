@@ -1,10 +1,19 @@
 #!/bin/bash
-# heavy-queue-remote-check: run fraktor-rs's scripts/check_pr.sh for the HEAD of a
-# worktree in a throwaway container on a Spark host, and fall back to the Mac's
-# heavy-queue when that is not possible.
+# heavy-queue-remote-check: run a repository's check for the HEAD of a worktree in
+# a throwaway container on a Spark host, and fall back to the Mac's heavy-queue
+# when that is not possible.
+#
+# The check is fraktor-rs's scripts/check_pr.sh in fraktor-rs's image, unless the
+# HEAD has .heavy-queue/remote-check.toml:
+#   command = "<shell command run in the top directory, with the args as $@>"
+#   image = "<fraktor-rs, or a name under images/ here>"
+# Then that command runs on Spark (runner.sh) and on the Mac fallback alike, as
+#   HQRC_LOCAL=1 bash -c "<command>" heavy-queue-remote-check [args...]
+# and this tool refuses to start while HQRC_LOCAL=1 is set, so the command cannot
+# call it again.
 #
 # Usage (from a worktree, or with --repo):
-#   heavy-queue-remote-check [--repo DIR] [--priority <kind>:#<issue>] [check_pr.sh args...]
+#   heavy-queue-remote-check [--repo DIR] [--priority <kind>:#<issue>] [args of the check...]
 #   heavy-queue-remote-check status
 #
 # The Mac side waits in its own heavy-queue list (HEAVY_QUEUE_DIR below, limit =
@@ -13,15 +22,19 @@
 # not have, as a git bundle over ssh stdin. Nothing else (no folders, keys, tokens
 # or the Docker socket) reaches the container.
 #
-# Falls back to the Mac (heavy-queue run -- check_pr.sh, with FRAKTOR_CHECK_PR_LOCAL=1)
-# and logs why, when: the worktree has uncommitted or untracked files, no host
-# answers ssh, every host is busy, low on memory, missing the image or without
-# its inference container, or the run ended without the result line (ssh cut,
-# memory floor, setup failure, OOM kill). A result line from check_pr.sh is final:
+# Falls back to the Mac (heavy-queue run -- check_pr.sh with FRAKTOR_CHECK_PR_LOCAL=1,
+# or the configured command) and logs why, when: the worktree has uncommitted or
+# untracked files, no host answers ssh, every host is busy, low on memory, missing
+# the image or without its inference container, or the run ended without the result
+# line (ssh cut, memory floor, setup failure, OOM kill). A result line from the check is final:
 # a failing check is never rerun on the Mac.
 #
 # Config: ~/.config/heavy-queue-remote-check/hosts, one host per line:
 #   <ssh host> <slots> <volume yes|no>
+# and ~/.config/heavy-queue-remote-check/repos, one repository per line:
+#   <owner/repo> <most of its runs at once on Spark>
+# A listed repository first waits in a list of its own with that limit, then in the
+# shared list, whose decider starts the repository with the fewest running first.
 # Log of decisions: ~/.local/state/heavy-queue-remote-check/events.log
 # Output of each run: ~/.cache/fraktor-rs/check-pr-logs/<time>-<worktree>-remote-<pid>.log
 set -uo pipefail
@@ -32,7 +45,6 @@ config_dir="${HQRC_CONFIG_DIR:-$HOME/.config/heavy-queue-remote-check}"
 state_dir="${HQRC_STATE_DIR:-$HOME/.local/state/heavy-queue-remote-check}"
 queue_dir="${HQRC_QUEUE_DIR:-$HOME/.cache/heavy-queue-remote-check/queue}"
 log_dir="${FRAKTOR_CHECK_PR_LOG_DIR:-$HOME/.cache/fraktor-rs/check-pr-logs}"
-image="${HQRC_IMAGE:-heavy-queue-remote-check:$(cat "$self_dir/IMAGE_TAG" 2>/dev/null || echo missing)}"
 mem_gib="${HQRC_MEMORY_GIB:-6}"
 floor_gib="${HQRC_FLOOR_GIB:-6}"
 # Measured on spark1 (item 2298): cpus 4 / jobs 2 took 653 s, 8 / 4 took 411 s, 12 / 8 took 334 s.
@@ -54,6 +66,11 @@ total_slots() { hosts | awk '{s+=$2} END{print s+0}'; }
 
 if [ "${1:-}" = status ]; then
   HEAVY_QUEUE_DIR="$queue_dir" HEAVY_QUEUE_CONFIG="$config_dir/slots" heavy-queue status
+  for gate in "$(dirname "$queue_dir")"/repo-*/; do
+    [ -d "$gate" ] || continue
+    echo "== list of ${gate%/}"
+    HEAVY_QUEUE_DIR="${gate%/}" HEAVY_QUEUE_CONFIG="${gate%/}.slots" heavy-queue status
+  done
   while read -r h _ _; do
     ssh -n "${ssh_opts[@]}" "$h" "awk '/^MemAvailable/{printf \"$h MemAvailable %dGiB, \", \$2/1048576}' /proc/meminfo; docker ps --filter label=heavy-queue-remote-check --format '{{.Names}} {{.RunningFor}}' | tr '\n' ' '; echo" 2>/dev/null || echo "$h: ssh failed"
   done < <(hosts)
@@ -72,6 +89,45 @@ done
 repo="$(cd "${repo:-.}" && git rev-parse --show-toplevel)" || exit 2
 cd "$repo" || exit 2
 
+if [ "${HQRC_LOCAL:-}" = 1 ]; then
+  echo "heavy-queue-remote-check: called from inside a check (HQRC_LOCAL=1); with HQRC_LOCAL=1 the command must run its checks itself" >&2
+  exit 2
+fi
+
+# The repository's setting, from the HEAD that is sent. A setting that is there but
+# not understood stops here: it never falls through to fraktor-rs's check_pr.sh.
+setting=.heavy-queue/remote-check.toml
+command="" image_name=fraktor-rs
+refuse() {
+  event "refused repo=$repo reason=$setting at HEAD: $1"
+  exit 2
+}
+if git cat-file -e "HEAD:$setting" 2>/dev/null; then
+  image_name="" seen=" "
+  blank='^[[:space:]]*(#.*)?$'
+  double='^[[:space:]]*([a-z_]+)[[:space:]]*=[[:space:]]*"([^"\\]*)"[[:space:]]*(#.*)?$'
+  single="^[[:space:]]*([a-z_]+)[[:space:]]*=[[:space:]]*'([^']*)'[[:space:]]*(#.*)?\$"
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" =~ $blank ]] && continue
+    [[ "$line" =~ $double ]] || [[ "$line" =~ $single ]] || refuse "not understood: $line"
+    key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
+    case "$seen" in *" $key "*) refuse "$key appears twice" ;; esac
+    seen="$seen$key "
+    case "$key" in
+      command) command=$value ;;
+      image) image_name=$value ;;
+      *) refuse "unknown key $key (command and image only)" ;;
+    esac
+  done < <(git show "HEAD:$setting")
+  [ -n "$command" ] || refuse "command is missing or empty"
+  [ -n "$image_name" ] || refuse "image is missing or empty"
+fi
+if [ -n "${HQRC_IMAGE:-}" ]; then
+  image=$HQRC_IMAGE
+else
+  image="$("$self_dir/image-ref.sh" "$image_name")" || refuse "image $image_name is not one this tool builds (image-ref.sh --all)"
+fi
+
 run_on_mac() {
   # Inside the dispatch step we hold the remote ticket: hand the reason back instead.
   if [ -n "${HQRC_DISPATCH:-}" ]; then echo "$1" > "$HQRC_DISPATCH"; exit 0; fi
@@ -79,6 +135,10 @@ run_on_mac() {
   # The remote ticket is released by now; run as the Mac always has, in its list.
   # FRAKTOR_CHECK_PR_QUEUED=1 keeps check_pr.sh (any version) from queueing again.
   unset HEAVY_QUEUE_DIR HEAVY_QUEUE_CONFIG HEAVY_QUEUE_SLOTS HQRC_DISPATCH
+  if [ -n "$command" ]; then
+    exec heavy-queue run "${priority[@]+"${priority[@]}"}" -- env HQRC_LOCAL=1 \
+      bash -c "$command" heavy-queue-remote-check "${args[@]+"${args[@]}"}"
+  fi
   exec heavy-queue run "${priority[@]+"${priority[@]}"}" -- env FRAKTOR_CHECK_PR_LOCAL=1 FRAKTOR_CHECK_PR_QUEUED=1 \
     bash "$repo/scripts/check_pr.sh" "${args[@]+"${args[@]}"}"
 }
@@ -92,6 +152,10 @@ case "$origin_url" in
   https://github.com/*) clone_url="https://github.com/${origin_url#https://*github.com/}" ;;
   *) run_on_mac "origin $origin_url is not a GitHub repository" ;;
 esac
+# owner/repo as heavy-queue names the repository of a ticket, and a key for names on Spark.
+repo_name="$(printf '%s' "${clone_url#https://github.com/}" | sed 's|/*$||; s|\.git$||' | tr 'A-Z' 'a-z')"
+repo_key="$(printf '%s' "$repo_name" | tr / .)"
+[[ "$repo_name" =~ ^[a-z0-9][a-z0-9_.-]*/[a-z0-9_.-]+$ ]] || run_on_mac "origin $origin_url is not <owner>/<repo>"
 base="$(git rev-parse origin/main)" || run_on_mac "no origin/main"
 head="$(git rev-parse HEAD)"
 git merge-base --is-ancestor "$base" "$head" 2>/dev/null || base="$(git merge-base origin/main HEAD)" || run_on_mac "HEAD shares no history with origin/main"
@@ -100,9 +164,18 @@ if [ -z "${HQRC_DISPATCH:-}" ]; then
   # Wait in the remote list, then come back here to dispatch while holding it.
   printf '%s\n' "$(total_slots)" > "$config_dir/slots"
   result="$(mktemp "$state_dir/result.XXXXXX")"
-  env -u HEAVY_QUEUE_HELD HEAVY_QUEUE_DIR="$queue_dir" HEAVY_QUEUE_CONFIG="$config_dir/slots" \
+  wait_spark=(env -u HEAVY_QUEUE_HELD HEAVY_QUEUE_DIR="$queue_dir" HEAVY_QUEUE_CONFIG="$config_dir/slots" \
     HQRC_DISPATCH="$result" heavy-queue run "${priority[@]+"${priority[@]}"}" -- \
-    "$self_dir/heavy-queue-remote-check" --repo "$repo" "${args[@]+"${args[@]}"}"
+    "$self_dir/heavy-queue-remote-check" --repo "$repo" "${args[@]+"${args[@]}"}")
+  # A repository with a limit holds a ticket of its own list while it waits in the shared one.
+  cap="$(awk -v r="$repo_name" '!/^[[:space:]]*(#|$)/ && tolower($1) == r { print $2; exit }' "$config_dir/repos" 2>/dev/null)"
+  if [[ "$cap" =~ ^[1-9][0-9]*$ ]]; then
+    gate="$(dirname "$queue_dir")/repo-$repo_key"
+    mkdir -p "$gate" && printf '%s\n' "$cap" > "$gate.slots"
+    wait_spark=(env -u HEAVY_QUEUE_HELD HEAVY_QUEUE_DIR="$gate" HEAVY_QUEUE_CONFIG="$gate.slots" \
+      heavy-queue run "${priority[@]+"${priority[@]}"}" -- "${wait_spark[@]}")
+  fi
+  "${wait_spark[@]}"
   rc=$?
   reason="$(cat "$result" 2>/dev/null)"; rm -f "$result"
   if [ -n "$reason" ]; then
@@ -131,13 +204,18 @@ else
   git bundle create -q "$bundle" "^$base" HEAD 2>/dev/null || fail "git bundle failed"
 fi
 entry="$(cat "$self_dir/spark-entry.sh")"
+runner="" inner_args=("$clone_url" "$base" "$head")
+if [ -n "$command" ]; then
+  runner="$(printf '%q ' --runner "$repo_key" "$(cat "$self_dir/runner.sh")")"
+  inner_args+=("$command")
+fi
 log_file="$log_dir/$(date +%Y%m%d-%H%M%S)-$(basename "$repo")-remote-$$.log"
 
 while read -r a h slots volume; do
   event "start repo=$repo head=${head:0:9} base=${base:0:9} host=$h mem=${a}GiB log=$log_file"
   t0=$SECONDS
   # shellcheck disable=SC2029  # the command line is built here on purpose
-  ssh "${ssh_opts[@]}" "$h" "bash -c $(printf '%q' "$entry") spark-entry $slots $volume $mem_gib $floor_gib $cpus $limit_s $image $jobs ${HQRC_WATCH_FLOOR_GIB:-$floor_gib} -- $(printf '%q ' "$clone_url" "$base" "$head" "${args[@]+"${args[@]}"}")" \
+  ssh "${ssh_opts[@]}" "$h" "bash -c $(printf '%q' "$entry") spark-entry $slots $volume $mem_gib $floor_gib $cpus $limit_s $image $jobs ${HQRC_WATCH_FLOOR_GIB:-$floor_gib} $runner-- $(printf '%q ' "${inner_args[@]}" "${args[@]+"${args[@]}"}")" \
     < "$bundle" 2>&1 | tee -a "$log_file"
   rc=${PIPESTATUS[0]}
   line="$(grep -a '^heavy-queue-remote-check: \(exit\|setup\) ' "$log_file" | tail -1)"

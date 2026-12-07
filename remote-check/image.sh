@@ -1,19 +1,24 @@
 #!/bin/bash
-# Builds, lists or removes this tool's image, build cache and volumes on the Spark
+# Builds, lists or removes this tool's images, build cache and volumes on the Spark
 # hosts. Only things this tool made are touched: the image repository
 # heavy-queue-remote-check, the buildx builder of the same name (its cache only),
 # and the volumes labelled heavy-queue-remote-check.
-# Usage: image.sh build|inventory|clean|purge [host...]   (default: hosts in the config)
-#   build      build the image for IMAGE_TAG in the named builder and load it
-#   inventory  list what this tool has on each host
-#   clean      remove old image tags and the named builder's cache (keeps the volume)
-#   purge      clean, then remove the builder, every tag and the volumes
+# Usage: image.sh build|inventory|clean|cache-reset|purge [host...]   (default: hosts in the config)
+#   build        build every image of image-ref.sh --all in the named builder and load it
+#   inventory    list what this tool has on each host
+#   clean        remove tags no image here has now, and the builder's cache unused for
+#                HQRC_BUILD_CACHE_DAYS (7) days (keeps the volumes and the recent cache)
+#   cache-reset  remove the volumes no container is using; the next run makes them anew
+#   purge        clean, then remove the builder, every tag and the volumes
 set -euo pipefail
 here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
 config_dir="${HQRC_CONFIG_DIR:-$HOME/.config/heavy-queue-remote-check}"
 label=heavy-queue-remote-check
-tag="$(cat "$here/IMAGE_TAG")"
-action=${1:?usage: image.sh build|inventory|clean|purge [host...]}; shift
+action=${1:?usage: image.sh build|inventory|clean|cache-reset|purge [host...]}; shift
+images="$("$here/image-ref.sh" --all)"
+keep="$(echo "$images" | awk '{print $2}' | tr '\n' ' ')"
+days="${HQRC_BUILD_CACHE_DAYS:-7}"
+[[ "$days" =~ ^[0-9]+$ ]] || { echo "HQRC_BUILD_CACHE_DAYS must be a number of days" >&2; exit 2; }
 hosts=("$@")
 if [ "${#hosts[@]}" -eq 0 ]; then
   while read -r h _; do hosts+=("$h"); done < <(grep -Ev '^[[:space:]]*(#|$)' "$config_dir/hosts")
@@ -24,13 +29,17 @@ for h in "${hosts[@]}"; do
   echo "== $h ($action)"
   case "$action" in
     build)
-      tar -C "$here" -cf - Dockerfile inner.sh | ssh "${ssh_opts[@]}" "$h" "
-        set -e; ctx=\$(mktemp -d); trap 'rm -rf \$ctx' EXIT; tar -C \$ctx -xf -
-        docker buildx inspect $label >/dev/null 2>&1 || docker buildx create --name $label --driver docker-container \
-          --driver-opt network=host --buildkitd-flags '--allow-insecure-entitlement network.host' >/dev/null
-        docker buildx build --builder $label --allow network.host --network host --load \
-          --label $label=1 -t $label:$tag \$ctx
-        docker image inspect $label:$tag --format '{{.Id}} {{.Size}}'" ;;
+      while read -r name ref; do
+        echo "-- $name $ref"
+        if [ "$name" = fraktor-rs ]; then ctx=(-C "$here" Dockerfile inner.sh); else ctx=(-C "$here/images/$name" .); fi
+        tar -cf - "${ctx[@]}" | ssh "${ssh_opts[@]}" "$h" "
+          set -e; ctx=\$(mktemp -d); trap 'rm -rf \$ctx' EXIT; tar -C \$ctx -xf -
+          docker buildx inspect $label >/dev/null 2>&1 || docker buildx create --name $label --driver docker-container \
+            --driver-opt network=host --buildkitd-flags '--allow-insecure-entitlement network.host' >/dev/null
+          docker buildx build --builder $label --allow network.host --network host --load \
+            --label $label=1 -t $ref \$ctx
+          docker image inspect $ref --format '{{.Id}} {{.Size}}'"
+      done <<< "$images" ;;
     inventory)
       ssh -n "${ssh_opts[@]}" "$h" "
         docker images --filter reference='$label:*' --format 'image {{.Repository}}:{{.Tag}} {{.Size}}'
@@ -38,13 +47,18 @@ for h in "${hosts[@]}"; do
         docker ps -a --filter label=$label --format 'container {{.Names}} {{.Status}}'
         docker buildx inspect $label >/dev/null 2>&1 && docker buildx du --builder $label 2>/dev/null | tail -1 | sed 's/^/builder cache /' || echo 'builder none'
         ls ~/.cache/heavy-queue-remote-check 2>/dev/null | sed 's/^/state /'" ;;
+    cache-reset)
+      ssh -n "${ssh_opts[@]}" "$h" "
+        for v in \$(docker volume ls -q --filter label=$label); do
+          docker volume rm \"\$v\" >/dev/null 2>&1 && echo \"removed \$v\" || echo \"kept \$v (in use)\"
+        done" ;;
     clean|purge)
       ssh -n "${ssh_opts[@]}" "$h" "
         for ref in \$(docker images --filter reference='$label:*' --format '{{.Repository}}:{{.Tag}}'); do
-          [ '$action' = clean ] && [ \"\$ref\" = '$label:$tag' ] && continue
+          [ '$action' = clean ] && case ' $keep' in *\" \$ref \"*) true ;; *) false ;; esac && continue
           docker rmi \"\$ref\"
         done
-        docker buildx inspect $label >/dev/null 2>&1 && docker buildx prune --builder $label -af >/dev/null || true
+        docker buildx inspect $label >/dev/null 2>&1 && docker buildx prune --builder $label -af --filter until=$((days * 24))h >/dev/null || true
         if [ '$action' = purge ]; then
           docker buildx inspect $label >/dev/null 2>&1 && docker buildx rm $label || true
           docker volume ls -q --filter label=$label | xargs -r docker volume rm
