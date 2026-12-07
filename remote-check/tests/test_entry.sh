@@ -18,7 +18,13 @@ exec "$@"
 EOF
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
-# fake: the last argument is the remote command
+# fake: the last argument is the remote command; -G prints the hostname FAKE_SSH_G gives ("fail": exit 255)
+if [ "$1" = -G ]; then
+  [ "$2" = -- ] && shift
+  echo "ssh-G $2" >> "$FAKE_LOG"
+  [ "${FAKE_SSH_G:-}" = fail ] && exit 255
+  echo "user git"; echo "hostname ${FAKE_SSH_G:-$2}"; echo "port 22"; exit 0
+fi
 host=""; for a in "$@"; do case "$a" in -o|-n) ;; *) [ -z "$host" ] && [ "${prev:-}" != -o ] && host=$a ;; esac; prev=$a; done
 cmd="${*: -1}"
 if [[ "$cmd" == awk* ]]; then
@@ -129,6 +135,22 @@ command = "y"' 'image = "fraktor-rs"'; do
   run "refused, never check_pr.sh: $bad" 2 "remote-check.toml at HEAD" "!ran " "!queue " "!local check_pr"
 done
 unset RUN_REPO
+
+# The origin as a Host alias of ~/.ssh/config: ssh -G tells whether it is github.com.
+run "git@github.com: is GitHub without asking ssh" 0 "ran spark2" "-- https://github.com/example/repo.git " "!ssh-G"
+git -C "$repo" remote set-url origin https://github.com/example/repo
+run "https://github.com/ is GitHub without asking ssh" 0 "ran spark2" "-- https://github.com/example/repo " "!ssh-G"
+git -C "$repo" remote set-url origin ssh://git@j5ik2o.github.com/Example/Repo.git
+FAKE_SSH_G=github.com run "an alias that resolves to github.com runs on Spark" 0 "ssh-G j5ik2o.github.com" "ran spark2" \
+  "-- https://github.com/Example/Repo.git " "!local check_pr"
+printf 'example/repo 1\n' > "$tmp/config/repos"
+FAKE_SSH_G=github.com run "its limit in repos is keyed by owner/repo" 0 "queue $tmp/repo-example.repo
+queue $tmp/queue" "ran spark2"
+rm "$tmp/config/repos"
+run "an alias that resolves elsewhere falls back" 0 "is not a GitHub repository (ssh resolves j5ik2o.github.com to j5ik2o.github.com)" \
+  "!ran " "local check_pr"
+FAKE_SSH_G=fail run "ssh -G failing falls back, not taken for GitHub" 0 "ssh -G j5ik2o.github.com gave no hostname" "!ran " "local check_pr"
+git -C "$repo" remote set-url origin git@github.com:example/repo.git
 
 # runner.sh on its own: the command runs at HEAD in the top directory, with no CARGO_TARGET_DIR.
 public="$tmp/public.git"; git clone -q --bare "$repo" "$public"

@@ -13,6 +13,7 @@
 ## Mac に戻すとき（自動、`~/.local/state/heavy-queue-remote-check/events.log` に理由を残す）
 
 - 作業ツリーに未コミットか未追跡のファイルがある（送るのはコミットだけなので）。
+- origin が GitHub でない（上の「Spark の枠の分け方」の形に当たらない）。
 - どの台も ssh に答えない、空きが足りない、枠が埋まっている、イメージが無い、推論のコンテナが止まっている。
 - 走っている途中で ssh が切れた、空きが下限を割って止めた、準備（clone など）に失敗した、コンテナが OOM で殺された。
 
@@ -69,6 +70,13 @@ image = "fraktor-rs"
 ### Spark の枠の分け方
 
 Spark で同時に走る数は、全リポジトリで `~/.cache/heavy-queue-remote-check/queue` の列（上限は `hosts` の枠の合計）を分け合う。この列の判定役は、走っている札の少ないリポジトリから始める。Mac の列と同じ「リポジトリごとの公平」で、リポジトリは origin の `<owner>/<repo>` で見分ける。
+
+origin は次の形を GitHub と見る（`remote-check/origin.sh`）。clone はどれも `https://github.com/<owner>/<repo>` から匿名で行う。
+
+- `https://github.com/<owner>/<repo>[.git]` と `git@github.com:<owner>/<repo>[.git]`。これまでと同じで、`ssh -G` は呼ばない。
+- `ssh://[user@]<host>[:port]/<owner>/<repo>[.git]` と `[user@]<host>:<owner>/<repo>[.git]` で、`<host>` が `~/.ssh/config` の Host 別名のもの（例 `ssh://git@j5ik2o.github.com/ideo-plus/fraktory.git`）。`ssh -G <host>` の hostname が github.com のときだけ GitHub と見る。github.com でないとき、`ssh -G` が hostname を返さないときは、理由を出して Mac に戻る。
+
+上限の鍵の `<owner>/<repo>` は origin に書いてある名前のまま小文字にしたもので、GitHub の転送先の名前にはそろえない（`https://github.com/j5ik2o/fraktor-ng-rs` なら `j5ik2o/fraktor-ng-rs`）。
 
 `~/.config/heavy-queue-remote-check/repos` に書いたリポジトリは、書いた数までしか Spark で同時に走らない。そのリポジトリはまず自分の列（`~/.cache/heavy-queue-remote-check/repo-<owner>.<repo>`）で札を取り、それを持ったまま共有の列に並ぶ。書いていないリポジトリには、共有の列の上限のほかに上限は無い。上限に1以上の整数でない値を書くと、そのリポジトリの実行は理由を出して終了コード 2 で止まる。
 

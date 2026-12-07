@@ -16,7 +16,7 @@ if [ -d "$lib" ]; then
 fi
 mkdir -p "$lib" "$HOME/.local/bin" "$config_dir"
 install -m 0755 "$here/heavy-queue-remote-check" "$here/heavy-queue-quint-verify" "$here/spark-entry.sh" "$here/inner.sh" "$here/runner.sh" \
-  "$here/image.sh" "$here/image-ref.sh" "$lib/"
+  "$here/origin.sh" "$here/image.sh" "$here/image-ref.sh" "$lib/"
 install -m 0644 "$here/Dockerfile" "$lib/"
 rm -rf "$lib/images"
 [ -d "$here/images" ] && cp -R "$here/images" "$lib/images"
