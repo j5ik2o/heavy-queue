@@ -94,3 +94,11 @@ ideo-plus/fraktory 1
 4. Spark の枠をいくつまで使ってよいかを決め、`~/.config/heavy-queue-remote-check/repos` に書く。
 5. image を足したときは、`bash remote-check/install.sh` のあと、上の「入れ方・片付け」の形で別の列を通して `image.sh build` を流す。
 6. 作業ツリーで `heavy-queue-remote-check` を1回流し、`~/.local/state/heavy-queue-remote-check/events.log` の `start` と `done` の行で、Spark で走ったことを確かめる。
+
+## quint verify（`heavy-queue-quint-verify`）
+
+`heavy-queue-quint-verify [--repo DIR] -- <quint verify の引数>` は、上の流れをそのまま使い、image `quint`（`images/quint/Dockerfile`、quint 0.35.0・Apalache 0.62.4、fraktor-rs の CI と同じ版）で `quint verify --apalache-version=0.62.4 <引数>` を流す。HEAD の設定（`.heavy-queue/remote-check.toml`）は使わない。Mac に戻るときは `heavy-queue run --kind apalache` の札で流す（入っている heavy-queue に `--kind` が無ければ `--exclusive`）。最後の行に流した場所・終了コード・時間を出す。メモリの既定は 8 GiB。image は `image.sh build` で各台に作る。作っていない台は「image が無い」で飛ばされ、どの台にも無ければ Mac に戻る。設計は `docs/kind-tickets.md`。
+
+```sh
+bash remote-check/tests/test_quint.sh   # 偽の ssh・heavy-queue・quint での試験
+```
