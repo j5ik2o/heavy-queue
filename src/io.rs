@@ -9,6 +9,7 @@ pub struct Record {
     pub exclusive: bool,
     pub started: bool,
     pub repo: Option<String>,
+    pub kind: Option<String>,
     pub requested: Option<i64>,
     pub priority: Option<String>,
     pub ages: bool,
@@ -32,17 +33,14 @@ fn slots(raw: i64) -> usize {
 
 pub fn tickets(records: &[Record]) -> Vec<decide::Ticket> {
     let mut names: Vec<&str> = Vec::new();
+    let mut kinds: Vec<&str> = Vec::new();
     records
         .iter()
         .map(|record| decide::Ticket {
             exclusive: record.exclusive,
             started: record.started,
-            repo: record.repo.as_deref().map(|name| {
-                names.iter().position(|known| *known == name).unwrap_or_else(|| {
-                    names.push(name);
-                    names.len() - 1
-                })
-            }),
+            repo: record.repo.as_deref().map(|name| number(&mut names, name)),
+            kind: record.kind.as_deref().map(|name| number(&mut kinds, name)),
             // A limit of zero keeps the ticket out of the candidates and changes nothing else.
             requested: if record.skipped && record.repo.is_some() { Some(0) } else { record.requested.map(slots) },
             priority: record.priority.as_deref().is_some_and(|reason| !reason.is_empty()),
@@ -52,6 +50,13 @@ pub fn tickets(records: &[Record]) -> Vec<decide::Ticket> {
         .collect()
 }
 
+fn number<'a>(known: &mut Vec<&'a str>, name: &'a str) -> usize {
+    known.iter().position(|k| *k == name).unwrap_or_else(|| {
+        known.push(name);
+        known.len() - 1
+    })
+}
+
 /// `may_start` for every ticket of the queue; `last_priority` is the class of the last start.
 pub fn decide_all(records: &[Record], machine: i64, now: Option<f64>, last_priority: bool) -> Vec<bool> {
     let tickets = tickets(records);
@@ -59,8 +64,8 @@ pub fn decide_all(records: &[Record], machine: i64, now: Option<f64>, last_prior
     (0..tickets.len()).map(|index| decide::may_start(&tickets, index, slots(machine), now, last_priority)).collect()
 }
 
-/// One case per line: `machine now last_priority count` and then eight fields per ticket, `exclusive started
-/// repo requested priority ages enqueued skipped`. `-` is None, and a string is `x` and its UTF-8 in hex.
+/// One case per line: `machine now last_priority count` and then nine fields per ticket, `exclusive started
+/// repo kind requested priority ages enqueued skipped`. `-` is None, and a string is `x` and its UTF-8 in hex.
 pub fn parse_case(line: &str) -> Result<(Vec<Record>, i64, Option<f64>, bool), String> {
     let mut fields = line.split_whitespace();
     let mut next = || fields.next().ok_or_else(|| format!("short line: {line}"));
@@ -74,6 +79,7 @@ pub fn parse_case(line: &str) -> Result<(Vec<Record>, i64, Option<f64>, bool), S
             exclusive: flag(next()?)?,
             started: flag(next()?)?,
             repo: optional(next()?, text)?,
+            kind: optional(next()?, text)?,
             requested: optional(next()?, int)?,
             priority: optional(next()?, text)?,
             ages: flag(next()?)?,
@@ -128,9 +134,11 @@ mod tests {
 
     #[test]
     fn a_case_line_reads_back() {
-        let (records, machine, now, last) = parse_case("3 - 1 1 0 1 x6f2f61 -2 x 1 1796559621.5 0").unwrap();
+        let (records, machine, now, last) = parse_case("3 - 1 1 0 1 x6f2f61 x6c65616e -2 x 1 1796559621.5 0").unwrap();
         assert_eq!((machine, now, last), (3, None, true));
         assert_eq!(records[0].repo.as_deref(), Some("o/a"));
+        assert_eq!(records[0].kind.as_deref(), Some("lean"));
+        assert_eq!(tickets(&records)[0].kind, Some(0));
         assert_eq!(records[0].priority.as_deref(), Some(""));
         assert_eq!(tickets(&records)[0].requested, Some(0));
         assert!(!tickets(&records)[0].priority);

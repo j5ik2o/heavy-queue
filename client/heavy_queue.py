@@ -3,7 +3,7 @@
 """heavy-queue: run a heavy command only when the machine-wide queue gives it a slot.
 
 Usage:
-    heavy-queue run [--exclusive | --priority <kind>:#<issue>] -- <command> [args...]
+    heavy-queue run [--exclusive | --kind lean|apalache | --priority <kind>:#<issue>] -- <command> [args...]
     heavy-queue status
 
 This copy never judges. It writes its ticket, marked "decider": true, holds the ticket's lock
@@ -43,7 +43,10 @@ FIRST_REPORT_SECONDS = 1.0
 # An on-demand decider ends after this long with no ticket; the LaunchAgent's never does.
 IDLE_EXIT_SECONDS = 600
 PRIORITY_REASON = re.compile(r"[^\s:]+:#[0-9]+")
-USAGE = "重い処理をマシン全体の順番待ち（上限は ~/.config/heavy-queue/slots、既定3本、--exclusive は単独、--priority は理由つきで先頭へ）に並べて実行する"
+# One ticket of a kind runs at a time, beside the others (元帥 msg_cb335872c5c3): Lean's builds open
+# over ten thousand files each, and one Apalache takes seven cores.
+KINDS = ("lean", "apalache")
+USAGE = "重い処理をマシン全体の順番待ち（上限は ~/.config/heavy-queue/slots、既定3本、--exclusive は単独、--kind は同じ種類を同時1本、--priority は理由つきで先頭へ）に並べて実行する"
 
 
 def count(raw: str) -> int | None:
@@ -145,7 +148,8 @@ def describe(path: Path) -> str:
     except (TypeError, ValueError):
         enqueued = "?"
     priority = data.get("priority") if isinstance(data.get("priority"), str) else None
-    mark = " [独占]" if data.get("exclusive") else f" [優先 {priority}]" if priority else ""
+    kind = data.get("kind") if isinstance(data.get("kind"), str) else None
+    mark = " [独占]" if data.get("exclusive") else f" [種類 {kind}]" if kind else f" [優先 {priority}]" if priority else ""
     state = "に並び、実行中" if started_marker(path).exists() else "から"
     return f"pid {data.get('pid', '?')} {data.get('worktree', '?')}{mark}（{enqueued} {state}）"
 
@@ -156,6 +160,7 @@ def ticket_paths(directory: Path) -> list[Path]:
 
 def enqueue(
     directory: Path, worktree: str, exclusive: bool, requested: int | None, repo: str, priority: str | None,
+    kind: str | None = None,
 ) -> tuple[Path, object]:
     """Create a locked ticket, named above the queue-wide counter and every ticket present."""
     directory.mkdir(parents=True, exist_ok=True)
@@ -178,6 +183,8 @@ def enqueue(
             "requested": requested, "repo": repo, "priority": priority, "ages": True, "decider": True,
             "confirms": True,
         }
+        if kind is not None:
+            record["kind"] = kind
         json.dump(record, handle)
         handle.flush()
         staging.rename(directory / name)
@@ -274,7 +281,9 @@ def wait_for_slot(directory: Path, path: Path, requested: int | None, env: Mappi
         print(f"heavy-queue: 順番が来ました（待ち {waited // 60} 分 {waited % 60} 秒）", file=sys.stderr)
 
 
-def run(command: list[str], exclusive: bool, env: Mapping[str, str], priority: str | None = None) -> int:
+def run(
+    command: list[str], exclusive: bool, env: Mapping[str, str], priority: str | None = None, kind: str | None = None,
+) -> int:
     requested = requested_slots(env)
     directory = queue_dir(env).resolve()
     parent = held_ticket(env.get(HELD_ENV, ""), directory)
@@ -284,8 +293,14 @@ def run(command: list[str], exclusive: bool, env: Mapping[str, str], priority: s
                 "error: heavy-queue run --exclusive は通常の枠の中からは走らせられません。"
                 "外側の heavy-queue run に --exclusive を付けてください",
             )
+        # Run inside the parent's slot only when the parent already keeps the kind to one at a time.
+        if kind is not None and not parent.get("exclusive") and parent.get("kind") != kind:
+            raise SystemExit(
+                f"error: heavy-queue run --kind {kind} は、種類 {kind} でも独占でもない枠の中からは走らせられません。"
+                f"外側の heavy-queue run に --kind {kind} を付けてください",
+            )
         os.execvp(command[0], command)
-    path, handle = enqueue(directory, os.getcwd(), exclusive, requested, repository(os.getcwd()), priority)
+    path, handle = enqueue(directory, os.getcwd(), exclusive, requested, repository(os.getcwd()), priority, kind)
     try:
         child = None
         while child is None:
@@ -323,6 +338,10 @@ def main() -> int:
     run_parser = subcommands.add_parser("run", help="順番が来たらコマンドを実行する")
     run_parser.add_argument("--exclusive", action="store_true", help="ほかに何も走っていないときに単独で実行する（計測・ベンチ用）")
     run_parser.add_argument(
+        "--kind", choices=KINDS,
+        help="同じ種類の札は同時1本だけ走らせ、ほかの札とは上限まで並べて走らせる（lean：lake build・Charon・Aeneas、apalache：quint verify）",
+    )
+    run_parser.add_argument(
         "--priority", metavar="<種類>:#<番号>",
         help="普通の札より先に始める。理由を書く（例：bug:#1510）。status に出る",
     )
@@ -338,7 +357,13 @@ def main() -> int:
         parser.error("--priority には理由を <種類>:#<番号> の形で書きます（例：bug:#1510）")
     if args.priority is not None and args.exclusive:
         parser.error("--priority と --exclusive は併用できません")
-    return run(command, args.exclusive, os.environ, args.priority)
+    if args.kind is not None and args.exclusive:
+        parser.error("--kind と --exclusive は併用できません")
+    if args.kind is not None and args.priority is not None:
+        # A stream of priority tickets of one kind would keep a ticket of that kind that waited
+        # over an hour from starting (scripts/simulate_kinds.py).
+        parser.error("--kind と --priority は併用できません")
+    return run(command, args.exclusive, os.environ, args.priority, args.kind)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ open heavy_queue
 abbrev Ticket := decide.Ticket
 
 instance : Inhabited Ticket :=
-  ⟨{ exclusive := false, started := false, repo := none, requested := none,
+  ⟨{ exclusive := false, started := false, repo := none, kind := none, requested := none,
      priority := false, ages := false, enqueued := 0#u64 }⟩
 
 /-- `effective_slots`: the machine-wide limit, lowered by a request. -/
@@ -52,6 +52,27 @@ termination_by ts.length - p
 /-- How many running tickets belong to repository `r` (`per_repo[r]`). -/
 def runIn (machine : Usize) (ts : List Ticket) (r : Usize) : Nat := runInFrom machine ts r 0
 
+def inKind (c : Usize) (t : Ticket) : Bool :=
+  match t.kind with
+  | some o => decide (o = c)
+  | none => false
+
+/-- How many running tickets at positions `p` and after are of kind `c`. -/
+def kindFrom (machine : Usize) (ts : List Ticket) (c : Usize) (p : Nat) : Nat :=
+  if h : p < ts.length then
+    (if isRunning machine p ts[p] && inKind c ts[p] then 1 else 0) + kindFrom machine ts c (p + 1)
+  else 0
+termination_by ts.length - p
+
+/-- How many running tickets are of kind `c`. -/
+def runKind (machine : Usize) (ts : List Ticket) (c : Usize) : Nat := kindFrom machine ts c 0
+
+/-- No running ticket is of `t`'s kind (元帥 msg_cb335872c5c3: one of a kind at a time). -/
+def kindFree (machine : Usize) (ts : List Ticket) (t : Ticket) : Prop :=
+  match t.kind with
+  | none => True
+  | some c => runKind machine ts c = 0
+
 /-- AGED_SECONDS in ticks of 2^-22 seconds. -/
 def AGED : Nat := 3600 * 2 ^ 22
 
@@ -87,11 +108,11 @@ goes by queue order alone, and the repository's running tickets in the others. -
 def loadOf (machine : Usize) (now : Option U64) (ts : List Ticket) (k : Nat) : Nat :=
   if tierOf now ts[k]! = 1 then 0 else repoLoad machine ts ts[k]!
 
-/-- Ticket `k` waits, writes a repository, no exclusive ticket is at or ahead of it, and its own
-limit leaves room, given `run` running tickets. -/
+/-- Ticket `k` waits, writes a repository, no exclusive ticket is at or ahead of it, its own
+limit leaves room, given `run` running tickets, and no ticket of its kind runs. -/
 def hasRoom (machine : Usize) (ts : List Ticket) (run : Nat) (k : Nat) : Prop :=
   k < ts.length ∧ ts[k]!.started = false ∧ ts[k]!.repo.isSome ∧
-  (∀ q ≤ k, ts[q]!.exclusive = false) ∧ run < lim machine ts[k]!
+  (∀ q ≤ k, ts[q]!.exclusive = false) ∧ run < lim machine ts[k]! ∧ kindFree machine ts ts[k]!
 
 /-- The tiers `waiting` looks for: the tier of tickets that waited AGED, or every tier but priority. -/
 def sought (agedOnly : Bool) (level : Nat) : Prop :=

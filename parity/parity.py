@@ -1,4 +1,6 @@
-"""Compare the Rust decision with the pinned Python rule on random queues, at every index.
+"""Compare the Rust decision with the reference rules on random queues, at every index: the kind
+rule (oracle/kind_rule.py), which on queues with no kind ticket is the tiered rule
+(oracle/tiered_rule.py), which on plain queues must answer as the pinned rule.
 
 Usage: python3 -I parity/parity.py <decide-cases binary> [cases per generator]
 """
@@ -18,6 +20,7 @@ INSTALLED = Path.home() / ".local/lib/heavy-queue/check_pr_queue_rules.py"
 sys.path.insert(0, str(ORACLE))
 
 import check_pr_queue_rules as rules  # noqa: E402
+import kind_rule  # noqa: E402
 import tiered_rule  # noqa: E402
 from check_pr_queue_test import mixed_queues  # noqa: E402
 
@@ -85,15 +88,27 @@ def priority_queues(count: int, seed: int):
         yield tickets + [late], machine, now, last
 
 
+def kind_queues(count: int, seed: int):
+    """Lean and Apalache tickets, some running, beside plain, priority, aged, exclusive and older
+    copies' tickets; a kind ticket may also be a priority one (the decider drops that priority at
+    the boundary, the rule still answers for it)."""
+    chooser = random.Random(seed)
+    for tickets, machine, now in broad_queues(count, seed):
+        kinds = {t.name: chooser.choice(("lean", "apalache")) for t in tickets if chooser.random() < 0.5}
+        yield tickets, machine, now, kinds
+
+
 def text(value: str | None) -> str:
     return "-" if value is None else "x" + value.encode().hex()
 
 
-def line(tickets, machine: int, now: float | None, skip: frozenset[str] = frozenset(), last: bool = False) -> str:
+def line(tickets, machine: int, now: float | None, skip: frozenset[str] = frozenset(), last: bool = False,
+         kinds: dict[str, str] | None = None) -> str:
+    kinds = kinds or {}
     fields = [str(machine), "-" if now is None else repr(now), str(int(last)), str(len(tickets))]
     for t in tickets:
         fields += [
-            str(int(t.exclusive)), str(int(t.started)), text(t.repo),
+            str(int(t.exclusive)), str(int(t.started)), text(t.repo), text(kinds.get(t.name)),
             "-" if t.requested is None else str(t.requested), text(t.priority), str(int(t.ages)), repr(t.enqueued), str(int(t.name in skip)),
         ]
     return " ".join(fields)
@@ -108,36 +123,48 @@ def main() -> int:
     pinned()
     binary, count = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 20000
     chooser = random.Random(2289)
-    cases = [("mixed_queues", (*c, frozenset(), False)) for c in mixed_queues(rules, 3000, seed=1504)]
+    cases = [("mixed_queues", (*c, frozenset(), False, {})) for c in mixed_queues(rules, 3000, seed=1504)]
     for seed in range(5):
-        cases += [(f"broad:{seed}", (*c, frozenset(), chooser.random() < 0.5)) for c in broad_queues(count, seed)]
+        cases += [(f"broad:{seed}", (*c, frozenset(), chooser.random() < 0.5, {})) for c in broad_queues(count, seed)]
     for seed in range(5, 7):
         cases += [
-            (f"skip:{seed}", (t, m, now, frozenset(x.name for x in t if chooser.random() < 0.3), chooser.random() < 0.5))
+            (f"skip:{seed}", (t, m, now, frozenset(x.name for x in t if chooser.random() < 0.3), chooser.random() < 0.5, {}))
             for t, m, now in broad_queues(count, seed)
         ]
-    cases += [("priority-only", (t, m, now, frozenset(), last)) for t, m, now, last in priority_queues(count, 7)]
-    # The tiered rule is the reference; on plain queues the pinned rule must agree with it too.
-    expected, unpinned = [], 0
-    for _, (t, m, now, skip, last) in cases:
-        answer = [tiered_rule.may_start(t, i, m, now, last, skip) for i in range(len(t))]
-        if plain(t, now):
+    cases += [("priority-only", (t, m, now, frozenset(), last, {})) for t, m, now, last in priority_queues(count, 7)]
+    for seed in range(8, 11):
+        cases += [
+            (f"kind:{seed}", (t, m, now, frozenset(x.name for x in t if chooser.random() < 0.1), chooser.random() < 0.5, k))
+            for t, m, now, k in kind_queues(count, seed)
+        ]
+    # The kind rule is the reference; with no kind ticket the tiered rule must agree with it, and on
+    # plain queues the pinned rule too.
+    expected, unpinned, untiered = [], 0, 0
+    for _, (t, m, now, skip, last, kinds) in cases:
+        answer = [kind_rule.may_start(t, i, m, now, last, kinds, skip) for i in range(len(t))]
+        if not kinds and answer != [tiered_rule.may_start(t, i, m, now, last, skip) for i in range(len(t))]:
+            untiered += 1
+        if plain(t, now) and not kinds:
             pinned_answer = [rules.may_start(t, i, m, now, skip) for i in range(len(t))]
             if pinned_answer != answer:
                 unpinned += 1
         expected.append(" ".join("1" if a else "0" for a in answer))
-    feed = "\n".join(line(t, m, now, skip, last) for _, (t, m, now, skip, last) in cases) + "\n"
+    feed = "\n".join(line(t, m, now, skip, last, kinds) for _, (t, m, now, skip, last, kinds) in cases) + "\n"
     got = subprocess.run([binary], input=feed, capture_output=True, text=True, check=True).stdout.splitlines()
     assert len(got) == len(cases), (len(got), len(cases))
     mismatches = [(name, case, e, g) for (name, case), e, g in zip(cases, expected, got) if e != g]
     starts = sum(e.count("1") for e in expected)
     indices = sum(len(case[0]) for _, case in cases)
-    plain_cases = sum(1 for _, (t, _, now, _, _) in cases if plain(t, now))
+    plain_cases = sum(1 for _, (t, _, now, _, _, kinds) in cases if plain(t, now) and not kinds)
+    kind_cases = [(name, case) for name, case in cases if case[5]]
+    blocked = sum(1 for _, (t, m, _, _, _, kinds) in kind_cases if kind_rule.blocked(t, m, kinds))
     print(f"cases {len(cases)} indices {indices} starts {starts} mismatches {len(mismatches)}")
+    print(f"kind cases {len(kind_cases)}, of which a waiting ticket's kind runs: {blocked}")
+    print(f"cases with no kind ticket where the kind reference differs from the tiered one: {untiered}")
     print(f"plain cases {plain_cases}, where the tiered reference differs from the pinned rule: {unpinned}")
     for name, case, e, g in mismatches[:5]:
         print(f"{name}: reference {e} rust {g}\n  {line(*case)}")
-    return 1 if mismatches or unpinned else 0
+    return 1 if mismatches or unpinned or untiered else 0
 
 
 if __name__ == "__main__":

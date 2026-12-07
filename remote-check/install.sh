@@ -15,12 +15,13 @@ if [ -d "$lib" ]; then
   rm -rf "$lib.prev" && cp -Rp "$lib" "$lib.prev"
 fi
 mkdir -p "$lib" "$HOME/.local/bin" "$config_dir"
-install -m 0755 "$here/heavy-queue-remote-check" "$here/spark-entry.sh" "$here/inner.sh" "$here/runner.sh" \
+install -m 0755 "$here/heavy-queue-remote-check" "$here/heavy-queue-quint-verify" "$here/spark-entry.sh" "$here/inner.sh" "$here/runner.sh" \
   "$here/image.sh" "$here/image-ref.sh" "$lib/"
 install -m 0644 "$here/Dockerfile" "$lib/"
 rm -rf "$lib/images"
 [ -d "$here/images" ] && cp -R "$here/images" "$lib/images"
 ln -sfn "$lib/heavy-queue-remote-check" "$HOME/.local/bin/heavy-queue-remote-check"
+ln -sfn "$lib/heavy-queue-quint-verify" "$HOME/.local/bin/heavy-queue-quint-verify"
 if [ ! -s "$config_dir/hosts" ]; then
   cat > "$config_dir/hosts" <<'HOSTS'
 # <ssh host> <slots> <keep a build volume: yes|no>   (spark3 and spark4 run CI; never list them)

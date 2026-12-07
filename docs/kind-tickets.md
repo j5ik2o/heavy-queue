@@ -1,0 +1,122 @@
+# 種類の札（lean・apalache）と、quint verify を Spark で流す道
+
+2026-12-07。元帥の決め msg_cb335872c5c3、中将の決め msg_06cff3397d4b。
+
+## 目的
+
+12/7 の夜、Mac の列がほぼ直列になった。18:57〜19:38 は、CPU 0% の clippy の札と先頭の独占の札の待ちで 18 本が待ち、19:39〜19:58 は独占の札が続いて 19 分間1本も始まらなかった（待ち 23 本）。この日から Lean（lake build・Charon・Aeneas）と quint verify（Apalache）が `heavy-queue run --exclusive` になったためで、独占の札は前の札が全部終わるまで始まらず、先頭にいる間は後ろの札も止める（`exclusive_only_at_head`・`never_passes_exclusive`）。
+
+独占にした理由は2つある。Lean のビルドが開くファイルの数（1本で1万を超え、12:44 にカーネルパニック）と、Apalache の CPU（1本で7コア分）が重なること。どちらも「その種類は Mac 全体で同時1本」で防げる。そこで、
+
+- (a) 種類の札を足す。同じ種類は同時1本、ほかの札とは上限まで並べて走らせる。種類の札が待つ間も、別の種類の札と普通の札は追い越して始まる。
+- (b) quint verify は Spark で流し、Mac で流すのは Spark が使えないときだけにする。
+
+## 札の形
+
+```
+heavy-queue run --kind lean -- <lake build・Charon・Aeneas>
+heavy-queue run --kind apalache -- quint verify …
+heavy-queue-quint-verify -- <quint verify の引数>     # Spark で流す入口（下）
+```
+
+- 待つ側（`client/heavy_queue.py`）は札に `"kind": "lean"` を書く（`json.dump` の既定の形で、`"kind": "lean"` の空白も同じ）。`--kind` が受けるのは `lean` と `apalache` だけ。判定役は種類の名前を番号にするだけで、名前を限らない。
+- `--kind` と `--exclusive` は併用できない。`--kind` と `--priority` も併用できない（理由は「飢えない保証」）。どちらも終了コード 2 で止まり、札は書かない。
+- 入れ子。`HEAVY_QUEUE_HELD` の札の中で `heavy-queue run --kind K` を呼ぶと、親の札が独占か、親の種類が同じ K のときだけ、その場で流す（今の入れ子と同じ）。それ以外（普通の札の中、別の種類の札の中）は、`--exclusive` を普通の札の中で呼んだときと同じく断る。断らないと、普通の札の中で Lean が種類の数の外で走る。
+- `--exclusive` は残す（計測・ベンチ用）。規則も今のまま。
+- status は種類の札に `[種類 lean]` を付ける。
+
+## 判定の規則
+
+`src/decide.rs` の `has_room`（候補になれるか）に、「同じ種類の札が走っていない」を足した。足したのはこの1か所で、`waiting`（待っている札があるか）と `chosen`（どれを始めるか）は同じ `has_room` を通る。
+
+- 走っている札は、今までと同じ数え方（始まった札と、旧版の札で自分の上限の内にあるもの）。そのうち同じ種類の札が1本でもあれば、その種類の札は候補にならない。
+- 種類の札も機械全体の上限（今は5）に数える。Lean と Apalache が1本ずつ同時に走るのはよい。
+- 種類が走っていて待つ札は、候補にならず、待っている札にも数えない。そのため、
+  - 後ろの札（別の種類、普通の札）はそれを追い越して始まる。独占の札のように列を止めない（`kind_does_not_block_others`）。
+  - 優先の札のための最後の1枠の取り置き（`last_slot_kept_for_others`）を、始まれない種類の札のために働かせない。数えると、優先の札が待つのに枠が空いたまま誰も始まらない。
+  - 上限1の交互（60分を超えた札が待つ間は優先が続かない）にも数えない。
+- 段（優先 → 60分超え → その他）、段の中の順（リポジトリの負荷・並んだ順）、独占の札、旧版の札の扱いは変えない。種類の札も同じ段に入る。
+- 判定役は、札のファイルを読むところで、種類の札の `priority` を捨てる（`src/tickets.rs`）。入口が併用を断るので来ないはずの札だが、手で書いた札にも効くように境目でも断つ。`decide.rs` の規則は種類つきの優先の札にも答えを返し、それも突き合わせで確かめる。
+
+参考実装は `oracle/kind_rule.py`。元帥の文から書き、規則の形を `decide.rs` と変えてある。種類が走っていて待つ札を、段の規則（`oracle/tiered_rule.py`）の `skip` として渡すだけで、`has_room` には手を入れない。
+
+## 飢えない保証
+
+段の規則の「60分を超えた札は飢えない」（REPORT.md「60分を超えた札は飢えない」）は、種類の札にもそのまま効く。仮定は今までの (A1)〜(A4) に1つ足す。
+
+- (A5) 種類の札は優先の札ではない。入口が `--kind` と `--priority` の併用を断り、判定役は種類の札の `priority` を読まない。
+
+筋。60分を超えて待つ種類 K の札 A を考える。
+
+1. A が候補になれない（K が走っている）間、ほかの札は A を追い越す。これは決めたとおりの動き。
+2. K の札が走り終わると（A2）、K は空く。K がふたたび埋まるのは、K の札が始まるときだけ。A に枠の空きがある判定では、A 以外に始まるのは優先の札か A より前に並んだ60分超えの札だけ（`aged_passed_only_by_priority_or_older`、`hasRoom` に種類を足した後も成り立つ）。(A5) から優先の札は K ではない。A より前の60分超えの K の札は有限なので、有限回の後は、A に空きがある判定で K を取る札は無い。A に枠の空きが無い判定では、誰も始まらない（`within_limit`、(A4)）。
+3. そこから先は K がずっと空いているので、A は「枠さえ空けば候補」になり、今までの筋（最後の1枠、上限1の交互）がそのまま効いて A が始まる。
+
+(A5) を置かないとどうなるか。`scripts/simulate_kinds.py` で、上限5、2時間待った Lean の札 A に対して、判定のたびに優先の Lean の札が1本来る列を流すと、A は20回の開始で一度も始まらなかった。優先を外すと、A は最初に始まった。
+
+今は入れない案。種類つきの優先の札が要ると分かったら、種類ごとに上限1の交互を入れる（その種類の最後の開始が優先で、同じ種類の60分超えの札が待っていれば、次はその種類の優先の札を始めない）。種類ごとの状態のファイルが要り、`decide::may_start` の入力と証明が増える。今は、`--priority` と `--exclusive` が併用できないので優先の Lean・Apalache は無く、(A5) で何も減らない。
+
+### 12/7 19:39 の形での違い
+
+`scripts/simulate_kinds.py` は、上限5で、4本に1本が Lean か Apalache の札、1本が1〜4回の判定の間走る列を300回の判定で流す。
+
+| 扱い | 普通の札の最長の待ち（判定の回数） |
+|---|---|
+| 今（Lean・Apalache は独占の札） | 112 |
+| 種類の札 | 1 |
+
+## 証明した性質
+
+`lean/HeavyQueue/Properties.lean`。言葉は `Spec.lean` にあり、`kindFree`（自分の種類の札が走っていない）を `hasRoom` に足した。
+
+- 足した性質
+  - `one_per_kind`：リポジトリを書く札で種類 K の札が始まってよいのは、K の札が1本も走っていないときだけ。`one_at_a_time`（1回の判定で始まるのは1本）と合わせて、K は同時1本。
+  - `kind_does_not_block_others`：種類 K の札 a が待ち、K の札が走っているとき、優先でない札で枠の空きのある札（別の種類か種類なし）が1本でもあれば、どれかが始まり、それは a ではない。
+- 強めた性質：`some_candidate_starts` は、始まる札が候補であることも返すようにした（`kind_does_not_block_others` の証明に使う）。
+- そのまま保たれる性質：`within_limit`・`one_at_a_time`・`exclusive_only_at_head`・`never_passes_exclusive`・`legacy_within_position`・`priority_within_share`・`no_priority_past_share`・`last_slot_kept_for_others`・`least_key_first`・`aged_passed_only_by_priority_or_older`・`head_exclusive_starts`。どれも外していない。`hasRoom` が強くなったので、`hasRoom` を仮定に持つ性質（最後の1枠、60分超え）は「種類の空いた札」についての性質になる。
+
+## quint verify を Spark で流す入口
+
+`remote-check/heavy-queue-quint-verify`（`remote-check/install.sh` が `~/.local/bin` に入れる）。
+
+```
+heavy-queue-quint-verify [--repo DIR] -- --invariant=safety --max-steps=10 specs/queue.qnt
+```
+
+- 作りは `heavy-queue-remote-check` の流れをそのまま使う。Spark の別の列で待ち、HEAD のうち origin/main に無いコミットを bundle で送り、使い捨てのコンテナで `quint verify --apalache-version=0.62.4 <引数>` を流す。結果（quint の出力と終了コード）が届いたら、それが最終で、Mac で流し直さない。最後に `heavy-queue-quint-verify: ran on spark|mac, exit N, wall Ns` を出す。
+- image は `remote-check/images/quint/Dockerfile`。quint 0.35.0 と Apalache 0.62.4（fraktor-rs の CI の `quint-verify.yml` と同じ版）。build のときに1回 `quint verify` を流して Apalache を `~/.quint` に入れておくので、流すときに取りに行かない。
+- `heavy-queue-remote-check` に足したのは3つの環境変数だけ。`HQRC_COMMAND` と `HQRC_IMAGE_NAME` が HEAD の設定（`.heavy-queue/remote-check.toml`）の代わりになり、`HQRC_KIND` が Mac に戻るときの札を `heavy-queue run --kind apalache` にする。入っている heavy-queue に `--kind` が無ければ（切り替えの前）、今の決まりの `--exclusive` で並ぶ。
+- Mac に戻るのは remote-check と同じとき（未コミット・未追跡のファイルがある、どの台も ssh に答えない・空きが足りない・枠が埋まっている・image が無い、途中で切れた）。未コミットの `.qnt` を確かめたいときは、そのまま Mac の `--kind apalache` の札で流れる。
+- コンテナに渡すのはコミット済みのソースの bundle だけ。フォルダ・鍵・トークン・Docker のソケットは渡さない（remote-check の決まりのまま）。メモリは既定 8 GiB（`HQRC_MEMORY_GIB`）、CPU は 8（`HQRC_CPUS`）。
+- Mac で Apalache を2本流すと、どちらもサーバーのポート 8822 を取り合って落ちることがある（fraktory の docs/tooling.md）。`--kind apalache` の同時1本で、これも起きなくなる。コンテナはそれぞれ自分のネットワークを持つので、Spark では取り合わない。
+- 試験は `remote-check/tests/test_quint.sh`（偽の ssh・heavy-queue・quint）。
+
+## 呼び出し側の変更
+
+この PR は fraktor-rs・fraktory を触らない。issue の下書きは `docs/kind-tickets-callers.md`。
+
+## 切り替えと戻し方
+
+### 順番
+
+1. heavy-queue を切り替える（`scripts/install.sh`）。判定役と待つ側が同時に新しくなる。呼び出し側はまだ `--exclusive` を使うので、動きは今と同じ。
+2. remote-check を入れ替える（`remote-check/install.sh`）と、`image.sh build` で quint の image を各台に作る。
+3. 呼び出し側（fraktor-rs の build.sh と番人、担当の共通文、fraktory）を `--kind` と `heavy-queue-quint-verify` に移す。番人は `"kind": "lean"` の札も通すように直す。
+
+呼び出し側を先に変えると、今の待つ側は `--kind` を知らず、argparse のエラー（終了コード 2）で止まる。黙って独占の外で流れることはない。
+
+### 入れ替えの間に走っている札・並んでいる札
+
+`scripts/install.sh` は、新しい判定役の実行ファイルと待つ側を名前の付け替えで置き、LaunchAgent を `bootout` してから `bootstrap` する。
+
+- 走っている札は止まらない。札と `.started`・`.running` の印はファイルにあり、持ち主のプロセスは判定役と関係なく走り続ける。新しい判定役は印から読み直して、走っている数と種類を数える（今の試験 `test_a_restarted_decider_keeps_the_running_and_waiting_tickets`）。
+- 並んでいる札は、`bootout` から `bootstrap` までの間、判定役がいない。待つ側は2秒ごとに確かめ、判定役がいなければその場の判定役を起こす。実行ファイルは `bootout` の前に置き換えてあるので、起きるのは新しい判定役。常駐が起きれば 250 ms 以内に引き継ぐ。
+- 入れ替えの前から待っている待つ側のプロセスは古い Python のままだが、判定はしないので、新しい判定役がそのまま捌く。古い待つ側は `--kind` の札を作れないので、切り替えの直後は種類の札は無い。
+
+### 戻し方
+
+`scripts/rollback.sh` は待つ側の付け替えと LaunchAgent の停止だけをする（今と同じ）。判定役の版を戻すときは、前の版のコミットで `cargo build --release` と `scripts/install.sh` を流す。
+
+注意が1つある。前の版の判定役は札の `"kind"` を読まないので、種類の札を普通の札として扱い、Lean が同時に何本も始まりうる。戻すのは、`heavy-queue status` に `[種類 …]` の札が無いときにする。呼び出し側を先に `--exclusive` に戻すか、種類の札が終わるのを待つ。戻した後に `--kind` を使う呼び出しは、前の版の待つ側が終了コード 2 で断るので、黙って種類の数の外で流れることはない。
+
+remote-check は `remote-check/rollback.sh` で前の版に戻る。前の版には `heavy-queue-quint-verify` が無いので、そのリンクも消す。

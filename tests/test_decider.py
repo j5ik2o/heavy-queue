@@ -90,13 +90,15 @@ class DeciderTest(unittest.TestCase):
     def tickets(self) -> list[Path]:
         return sorted(self.queue.glob("*.ticket")) if self.queue.is_dir() else []
 
-    def start(self, name: str, repo: str = "a", slots: int | None = None, copy: str | None = None) -> subprocess.Popen:
+    def start(
+        self, name: str, repo: str = "a", slots: int | None = None, copy: str | None = None, flags: tuple[str, ...] = (),
+    ) -> subprocess.Popen:
         """Queue a run of `name` with the new client, or with the historical copy `copy`."""
         expected = len(self.tickets()) + 1
         entry = CLIENT if copy is None else HISTORICAL / copy / "check_pr_queue.py"
         with (self.workspace / f"stderr-{name}").open("w") as stderr:
             process = subprocess.Popen(
-                [sys.executable, str(entry), "run", "--", sys.executable, "-c", WORK, str(self.log), name],
+                [sys.executable, str(entry), "run", *flags, "--", sys.executable, "-c", WORK, str(self.log), name],
                 env=self.env(slots), cwd=self.repository(repo), stderr=stderr,
             )
         self.processes[name] = process
@@ -411,6 +413,72 @@ class DeciderTest(unittest.TestCase):
         first.unlink()
         self.decider_pass()
         self.assertEqual(sorted(self.granted()), ["other", "prio-2"])
+
+    # Kind tickets (元帥 msg_cb335872c5c3): one of a kind at a time, and the others pass the one that waits.
+
+    def test_a_second_lean_run_waits_while_apalache_and_plain_runs_pass_it(self) -> None:
+        self.set_machine_limit(5)
+        self.start("lean-1", repo="a", flags=("--kind", "lean"))
+        wait_until(lambda: self.started() == ["lean-1"])
+        self.start("lean-2", repo="b", flags=("--kind", "lean"))
+        self.start("apalache-1", repo="c", flags=("--kind", "apalache"))
+        self.start("plain-1", repo="d")
+        wait_until(lambda: sorted(self.started()) == ["apalache-1", "lean-1", "plain-1"])
+        self.hold_still(1.0, self.started())
+        self.assertIn("[種類 lean]", self.status())
+        self.release("lean-1")
+        wait_until(lambda: "lean-2" in self.started())
+        self.assertEqual(self.started()[-1], "lean-2")
+
+    def test_the_head_lean_ticket_does_not_stop_the_queue_behind_it(self) -> None:
+        self.set_machine_limit(3)
+        self.started_ticket(0, "lean-running", "o/a")
+        self.write_kind(0, "lean")
+        self.client_ticket(1, "lean-waiting", "o/b", 2 * 3600)
+        self.write_kind(1, "lean")
+        self.client_ticket(2, "plain", "o/c", 60)
+        self.decider_pass()
+        self.assertEqual(sorted(self.granted()), ["lean-running", "plain"])
+
+    def test_a_hand_written_kind_ticket_with_a_priority_is_judged_without_it(self) -> None:
+        self.set_machine_limit(1)
+        self.client_ticket(0, "plain", "o/a", 60)
+        self.client_ticket(1, "lean-priority", "o/b", 60, priority="bug:#1")
+        self.write_kind(1, "lean")
+        self.decider_pass()
+        self.assertEqual(self.granted(), ["plain"])
+        self.assertNotIn("[優先", self.status())
+
+    def write_kind(self, number: int, kind: str) -> None:
+        path = next(p for p in self.tickets() if p.name.startswith(f"{number:020d}-"))
+        record = json.loads(path.read_text())
+        record["kind"] = kind
+        # Rewritten in place, as the owner's lock is on this inode.
+        with path.open("r+") as handle:
+            handle.write(json.dumps(record))
+
+    def test_a_nested_kind_run_needs_a_parent_of_that_kind(self) -> None:
+        self.set_machine_limit(2)
+        repo = self.repository("a")
+        for outer, inner, code in (((), ("--kind", "lean"), 1), (("--kind", "lean"), ("--kind", "lean"), 0),
+                                   (("--kind", "apalache"), ("--kind", "lean"), 1), (("--kind", "lean"), (), 0)):
+            nested = [sys.executable, str(CLIENT), "run", *inner, "--", sys.executable, "-c", "pass"]
+            done = subprocess.run(
+                [sys.executable, str(CLIENT), "run", *outer, "--", *nested],
+                env=self.env(), cwd=repo, capture_output=True, text=True, timeout=TIMEOUT,
+            )
+            self.assertEqual(done.returncode, code, (outer, inner, done.stderr))
+            if code:
+                self.assertIn("外側の heavy-queue run に --kind lean を付けてください", done.stderr)
+
+    def test_kind_is_refused_with_priority_or_exclusive(self) -> None:
+        for flags in (("--kind", "lean", "--priority", "bug:#1"), ("--kind", "apalache", "--exclusive"), ("--kind", "tla",)):
+            done = subprocess.run(
+                [sys.executable, str(CLIENT), "run", *flags, "--", "true"],
+                env=self.env(), capture_output=True, text=True, timeout=TIMEOUT,
+            )
+            self.assertEqual(done.returncode, 2, (flags, done.stderr))
+        self.assertEqual(self.tickets(), [])
 
     # Ported from the Python copy's tests of its ticket module (oracle/check_pr_queue_test.py).
 

@@ -21,6 +21,8 @@ pub struct TicketFile {
     pub legacy: bool,
     pub started: bool,
     pub repo: Option<String>,
+    /// `--kind`: one ticket of a kind runs at a time.
+    pub kind: Option<String>,
     pub began: Option<f64>,
     pub priority: Option<String>,
     pub ages: bool,
@@ -92,6 +94,7 @@ fn int_only(value: Option<&Value>) -> Option<i64> {
 pub fn from_object(name: &str, object: &Object, started: bool, began: Option<f64>) -> Option<TicketFile> {
     // `data.get("requested", data.get("slots", data.get("limit")))`: a key that is present wins
     // even when it holds null.
+    let kind = text(json::get(object, "kind")).filter(|k| !k.is_empty());
     let requested = ["requested", "slots", "limit"].iter().find_map(|key| json::get(object, key).map(Some)).flatten();
     Some(TicketFile {
         name: name.into(),
@@ -106,8 +109,11 @@ pub fn from_object(name: &str, object: &Object, started: bool, began: Option<f64
         legacy: json::get(object, "requested").is_none() && json::get(object, "slots").is_none(),
         started,
         repo: text(json::get(object, "repo")),
+        kind: kind.clone(),
         began,
-        priority: text(json::get(object, "priority")),
+        // A kind ticket is never a priority one: a stream of priority tickets of one kind would
+        // keep a ticket of that kind that waited over an hour from starting (元帥 msg_cb335872c5c3, (b)).
+        priority: if kind.is_some() { None } else { text(json::get(object, "priority")) },
         ages: json::get(object, "ages") == Some(&Value::Bool(true)),
         decider: json::get(object, "decider") == Some(&Value::Bool(true)),
         confirms: json::get(object, "confirms") == Some(&Value::Bool(true)),
@@ -229,5 +235,15 @@ mod tests {
         let t = read(r#"{"pid": "5", "worktree": "/w", "enqueued": 1, "exclusive": 1, "decider": true}"#).unwrap();
         assert!(t.exclusive && t.decider);
         assert_eq!(read(r#"{"worktree": "/w", "enqueued": 1}"#), None);
+        let t = read(r#"{"pid": 5, "worktree": "/w", "enqueued": 1, "repo": "o/r", "kind": "lean"}"#).unwrap();
+        assert_eq!((t.kind.as_deref(), t.priority), (Some("lean"), None));
+        let t = read(r#"{"pid": 5, "worktree": "/w", "enqueued": 1, "repo": "o/r", "kind": "", "priority": "bug:#1"}"#).unwrap();
+        assert_eq!((t.kind, t.priority.as_deref()), (None, Some("bug:#1")));
+    }
+
+    #[test]
+    fn a_kind_ticket_drops_its_priority() {
+        let t = read(r#"{"pid": 5, "worktree": "/w", "enqueued": 1, "repo": "o/r", "kind": "lean", "priority": "bug:#1"}"#).unwrap();
+        assert_eq!((t.kind.as_deref(), t.priority), (Some("lean"), None));
     }
 }
