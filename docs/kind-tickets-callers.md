@@ -8,6 +8,8 @@ heavy-queue の種類の札（`docs/kind-tickets.md`）を入れた後に、呼�
 
 ## 1. fraktor-rs：Lean を `--kind lean` の札で流す
 
+起票先：j5ik2o/fraktor-ng-rs。タイトル：「Lean を `heavy-queue run --kind lean` の札で流す（build.sh・番人・lakefile）」。
+
 ### 何をするか
 
 Lean（lake build・lake env lean・Charon・Aeneas）を `heavy-queue run --exclusive` から `heavy-queue run --kind lean` に移す。Mac 全体で Lean は同時1本のまま、ほかの札は Lean と並んで走れるようになる（元帥 msg_cb335872c5c3）。
@@ -39,6 +41,8 @@ Lean（lake build・lake env lean・Charon・Aeneas）を `heavy-queue run --exc
 
 ## 2. 担当の共通文：quint verify の流し方
 
+起票先：無し（担当の共通文の書き換え）。中将の段2では、まず `heavy-queue run --kind apalache -- timeout 300 quint verify …` にし、Spark の入口（`heavy-queue-quint-verify`）は remote-check を入れた後に替える。
+
 ### 何をするか
 
 quint verify を `heavy-queue-quint-verify` で流す。Spark の使い捨てのコンテナで流れ、Mac の枠を取らない。Spark が使えないときは Mac の `heavy-queue run --kind apalache` に自動で戻る。
@@ -55,6 +59,8 @@ quint verify を `heavy-queue-quint-verify` で流す。Spark の使い捨ての
 ---
 
 ## 3. fraktory：Lean と quint verify の流し方
+
+起票先：ideo-plus/fraktory。タイトル：「Lean を `heavy-queue run --kind lean`、quint verify を `heavy-queue-quint-verify`（Mac では `--kind apalache`）で流す」。
 
 ### 変える場所
 
