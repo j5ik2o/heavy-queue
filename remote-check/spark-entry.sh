@@ -11,11 +11,20 @@
 # Exit codes other than the container's: 75 busy, 76 low memory, 77 no image,
 # 78 inference container not running, 79 stopped by the memory floor.
 # Usage: spark-entry.sh <slots> <volume yes|no> <memory GiB> <floor GiB> <cpus>
-#        <timeout s> <image> <jobs> <watch floor GiB> -- <inner.sh args...>
+#        <timeout s> <image> <jobs> <watch floor GiB> [--runner <repo key> <script>]
+#        -- <inner.sh or runner script args...>
 # The watch floor is the floor the watcher uses (the same as <floor> except in tests).
+# Without --runner the container runs the image's inner.sh (fraktor-rs). With it, the
+# container runs <script> (runner.sh, sent by the Mac) and the volume is the
+# repository's own, heavy-queue-remote-check-cache-<repo key>-<slot>.
 set -uo pipefail
 slots=$1 volume=$2 mem=$3 floor=$4 cpus=$5 limit=$6 image=$7 jobs=$8 watch_floor=$9
 shift 9
+repo_key="" runner=""
+if [ "${1:-}" = --runner ]; then
+  repo_key=$2 runner=$3
+  shift 3
+fi
 [ "${1:-}" = -- ] && shift
 label=heavy-queue-remote-check
 state=$HOME/.cache/heavy-queue-remote-check
@@ -56,9 +65,15 @@ trap 'exit 129' HUP INT TERM PIPE
 
 volume_args=()
 if [ "$volume" = yes ]; then
-  docker volume inspect "$label-cache-$slot" >/dev/null 2>&1 \
-    || docker volume create --label "$label=1" "$label-cache-$slot" >/dev/null
-  volume_args=(--mount "type=volume,src=$label-cache-$slot,dst=/cache")
+  cache=$label-cache-${repo_key:+$repo_key-}$slot
+  docker volume inspect "$cache" >/dev/null 2>&1 \
+    || docker volume create --label "$label=1" "$cache" >/dev/null
+  volume_args=(--mount "type=volume,src=$cache,dst=/cache")
+fi
+if [ -n "$runner" ]; then
+  run_args=(bash -c "$runner" heavy-queue-remote-check-runner)
+else
+  run_args=(bash /usr/local/bin/heavy-queue-remote-check-inner)
 fi
 
 (
@@ -79,7 +94,7 @@ docker run -i --rm --name "$name" --label "$label=1" \
   --cpus "$cpus" --memory "${mem}g" --memory-swap "${mem}g" --pids-limit 8192 \
   --cap-drop ALL --security-opt no-new-privileges \
   -e "HQRC_JOBS=$jobs" "${volume_args[@]}" \
-  --entrypoint timeout "$image" --signal=KILL "$limit" bash /usr/local/bin/heavy-queue-remote-check-inner "$@"
+  --entrypoint timeout "$image" --signal=KILL "$limit" "${run_args[@]}" "$@"
 rc=$?
 if [ -f "$state/slot-$slot.stopped" ]; then
   rm -f "$state/slot-$slot.stopped"

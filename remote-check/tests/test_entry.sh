@@ -25,6 +25,7 @@ if [[ "$cmd" == awk* ]]; then
   v="FAKE_MEM_$host"; [ "${!v:-}" = cut ] && exit 255; echo "${!v:-20}"; exit 0
 fi
 cat > /dev/null
+printf '%s' "$cmd" > "$FAKE_REMOTE"
 echo "ran $host" >> "$FAKE_LOG"
 v="FAKE_MODE_$host"
 case "${!v:-ok}" in
@@ -51,13 +52,14 @@ printf 'spark2 1 yes\nspark1 1 no\n' > "$tmp/config/hosts"
 
 run() { # name expected_rc expected_in_log... ; env set by caller
   local name=$1 want=$2; shift 2
-  : > "$tmp/fake.log"
-  out="$(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/fake.log" HQRC_CONFIG_DIR="$tmp/config" HQRC_STATE_DIR="$tmp/state" \
+  : > "$tmp/fake.log"; : > "$tmp/remote"
+  out="$(cd "${RUN_REPO:-$repo}" && PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/fake.log" FAKE_REMOTE="$tmp/remote" HQRC_CONFIG_DIR="$tmp/config" HQRC_STATE_DIR="$tmp/state" \
     HQRC_QUEUE_DIR="$tmp/queue" FRAKTOR_CHECK_PR_LOCAL='' FRAKTOR_CHECK_PR_LOG_DIR="$tmp/logs" \
-    "$here/heavy-queue-remote-check" --all 2>&1)"
+    "${RUN_ENTRY:-$here/heavy-queue-remote-check}" --all 2>&1)"
   rc=$?
   all="$out
-$(cat "$tmp/fake.log")"
+$(cat "$tmp/fake.log")
+remote: $(sed -n 's/.*spark-entry //p' "$tmp/remote" | head -c 400)"
   local ok=1
   [ "$rc" = "$want" ] || ok=0
   for s in "$@"; do
@@ -79,5 +81,65 @@ echo dirty > "$repo/untracked"
 run "untracked files fall back" 0 "uncommitted or untracked" "!ran " "local check_pr"
 rm "$repo/untracked"
 grep -q "fallback" "$tmp/state/events.log" && echo "ok   decisions are logged" || { echo "FAIL decisions are logged"; fails=$((fails + 1)); }
+run "without a setting: check_pr.sh in fraktor-rs's image, no runner" 0 "remote: 1 yes 6 6 8 3600 $("$here/image-ref.sh" fraktor-rs) 4 6 -- https://github.com/example/repo" "!--runner"
+
+# A repository whose HEAD has .heavy-queue/remote-check.toml.
+other="$tmp/other"
+git clone -q "$repo" "$other"
+git -C "$other" remote set-url origin https://github.com/Example/Other.git
+git -C "$other" update-ref refs/remotes/origin/main "$(git -C "$repo" rev-parse HEAD~1)"
+setting() { # writes and commits the setting
+  mkdir -p "$other/.heavy-queue"; printf '%s\n' "$@" > "$other/.heavy-queue/remote-check.toml"
+  git -C "$other" add -A && git -C "$other" -c user.name=t -c user.email=t@t commit -qm setting
+}
+setting '# check' 'command = "echo configured LOCAL=$HQRC_LOCAL args=$*"  # same on both' "image = 'fraktor-rs'"
+cmd='echo configured LOCAL=$HQRC_LOCAL args=$*'
+export RUN_REPO="$other"
+run "a setting sends the runner, its command and image" 0 "ran spark2" \
+  "remote: 1 yes 6 6 8 3600 $("$here/image-ref.sh" fraktor-rs) 4 6 --runner example.other " "!local check_pr"
+remote="$(cat "$tmp/remote")"
+if [[ "$remote" == *"$(printf '%q ' --runner example.other "$(cat "$here/runner.sh")")-- "*" $(printf '%q' "$cmd") --all "* ]]; then
+  echo "ok   the runner script and the command are what is sent"; else echo "FAIL the runner script and the command are what is sent"; fails=$((fails + 1)); fi
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy run "the Mac fallback runs the same command" 0 "configured LOCAL=1 args=--all" "queue mac" "!local check_pr"
+echo dirty > "$other/untracked"
+run "a dirty worktree runs HEAD's command on the Mac" 0 "uncommitted or untracked" "configured LOCAL=1 args=--all" "!ran "
+rm "$other/untracked"
+HQRC_LOCAL=1 run "a call from inside a check is refused" 2 "called from inside a check" "!ran " "!configured" "!queue "
+printf 'spark2 1 yes\nspark1 1 no\n' > "$tmp/config/hosts"
+printf '# <owner/repo> <limit>\nexample/other 1\n' > "$tmp/config/repos"
+run "a listed repository waits in its own list, then the shared one" 0 "queue $tmp/repo-example.other
+queue $tmp/queue" "ran spark2"
+RUN_REPO="$repo" run "an unlisted repository waits only in the shared list" 0 "!queue $tmp/repo-" "queue $tmp/queue"
+printf 'example/other 0\n' > "$tmp/config/repos"
+run "a limit that is not 1 or more is refused, not ignored" 2 "is not a whole number of 1 or more" "!ran " "!queue "
+rm "$tmp/config/repos"
+
+# A name under images/ is an image this tool builds; any other name is refused.
+copy="$tmp/copy"; cp -R "$here" "$copy"; mkdir -p "$copy/images/demo"; echo 'FROM scratch' > "$copy/images/demo/Dockerfile"
+demo="heavy-queue-remote-check:demo-$(shasum -a 256 < "$copy/images/demo/Dockerfile" | cut -c1-12)"
+setting 'command = "true"' 'image = "demo"'
+RUN_ENTRY="$copy/heavy-queue-remote-check" run "image picks an image under images/" 0 "$demo 4 6 --runner example.other"
+for bad in 'image = "Demo/../x"' 'image = "nope"'; do
+  setting 'command = "true"' "$bad"
+  RUN_ENTRY="$copy/heavy-queue-remote-check" run "refused: $bad" 2 "not one this tool builds" "!ran " "!queue "
+done
+for bad in 'command = "a \\" b"' 'commmand = "x"' 'command = ""' 'command = "x"
+command = "y"' 'image = "fraktor-rs"'; do
+  setting "$(printf "$bad")"
+  run "refused, never check_pr.sh: $bad" 2 "remote-check.toml at HEAD" "!ran " "!queue " "!local check_pr"
+done
+unset RUN_REPO
+
+# runner.sh on its own: the command runs at HEAD in the top directory, with no CARGO_TARGET_DIR.
+public="$tmp/public.git"; git clone -q --bare "$repo" "$public"
+git -C "$public" update-ref refs/heads/main "$(git -C "$repo" rev-parse HEAD~1)"
+bundle="$tmp/head.bundle"; git -C "$repo" bundle create -q "$bundle" HEAD~1..HEAD 2>/dev/null
+runner() { HOME="$tmp/home-$1" CARGO_TARGET_DIR=/elsewhere bash "$here/runner.sh" "$public" "$(git -C "$repo" rev-parse HEAD~1)" "$(git -C "$repo" rev-parse HEAD)" "$2" --all < "$bundle" 2>&1; }
+out="$(runner a 'echo "in $(basename "$PWD") at $(git rev-parse --short HEAD) a=$(cat a) LOCAL=$HQRC_LOCAL CTD=${CARGO_TARGET_DIR-unset} args=$*"')"
+if [[ "$out" == *"in repo at $(git -C "$repo" rev-parse --short HEAD) a=change LOCAL=1 CTD=unset args=--all"* && "$out" == *"heavy-queue-remote-check: exit 0" ]]; then
+  echo "ok   runner.sh runs the command at HEAD"; else echo "FAIL runner.sh runs the command at HEAD"; echo "$out" | sed 's/^/     /'; fails=$((fails + 1)); fi
+out="$(runner b 'exit 3')"; rc=$?
+if [ $rc = 3 ] && [[ "$out" == *"heavy-queue-remote-check: exit 3" ]]; then
+  echo "ok   runner.sh reports the command's exit"; else echo "FAIL runner.sh reports the command's exit (rc=$rc)"; echo "$out" | sed 's/^/     /'; fails=$((fails + 1)); fi
 
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
