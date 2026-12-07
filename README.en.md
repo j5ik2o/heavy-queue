@@ -1,0 +1,222 @@
+# heavy-queue
+
+[日本語](README.md) (authoritative)
+
+A machine-wide queue for heavy commands (builds, test suites, etc.) on macOS that limits concurrency according to system load.
+
+When multiple worktrees or repositories run heavy commands at the same time, they contend for CPU and memory and slow everything down. `heavy-queue` puts them into a single machine-wide queue judged by one resident decider, enforcing the concurrency limit while balancing per-repository fairness and priority runs. It also includes `heavy-queue-remote-check` to offload `fraktor-rs` PR checks to throwaway containers on DGX Spark hosts.
+
+## How It Works
+
+### Resident Decider and Tickets
+
+`heavy-queue` splits its work into a resident decider (`heavy-queue-decider`, Rust standard library only) and a waiting client (`heavy-queue` / `client/heavy_queue.py`, Python 3 standard library only).
+
+- **Tickets**: Calling `heavy-queue run` creates a sequentially numbered ticket file `<20-digit-seq>-<pid>.ticket` in the queue directory (default: `~/.cache/fraktor-rs/check-pr-queue`) and waits while holding an `flock` on it. The client never decides its own turn.
+- **Resident decider**: A LaunchAgent (`local.heavy-queue.decider`) keeps `heavy-queue-decider run` running. It holds `.decider.lock` and runs a decision pass every 250 ms under `.start.lock`:
+  - Drops tickets whose owners have died (unlocked tickets).
+  - Rereads the concurrency limit file.
+  - Creates `<ticket>.started` for each ticket eligible to start.
+- **Start confirmation and take-back**: When the client sees `.started`, it acquires `.start.lock`, starts its command, and creates `<ticket>.running`. If a ticket still has no `.running` marker 30 seconds after `.started` is created (for example, an owner stopped with `SIGSTOP`), the decider revokes `.started`, passes over that ticket for 60 seconds, and gives the slot to the next ticket.
+- **On-demand decider**: For queues without a LaunchAgent (such as tests using a separate queue directory), a waiting client starts `heavy-queue-decider run --idle-exit 600` within 2 seconds. It exits after 10 minutes with no tickets, and yields within 250 ms if a resident decider starts.
+
+### Scheduling Rules (Tiers, Fairness, Priority, and Last-Slot Rule)
+
+The decision logic lives in `may_start` (`src/decide.rs`). Waiting tickets are chosen in three tiers:
+
+1. **Priority tier (`--priority`)**: Starts ahead of regular tickets. Within this tier, repositories with fewer currently running tickets go first; ties break by queue order.
+2. **Aged tier (waited over 60 minutes)**: Tickets that have waited at least 3,600 seconds. Within this tier, tickets start strictly in queue order (oldest first) regardless of repository so no aged ticket starves.
+3. **Regular tier**: Repositories with fewer currently running tickets go first; ties break by queue order.
+
+To prevent priority tickets from starving non-priority tickets, the **last-slot rule** applies:
+
+- **When the limit is 2 or more**: While any non-priority ticket is waiting and none of them is running, the last free slot is kept for a non-priority ticket (priority tickets only start while at least one free slot remains). If at least one non-priority ticket is already running, or no non-priority ticket is waiting, priority tickets may use all slots.
+- **When the limit is 1**: If the decider's last start was a priority ticket (recorded in `.decider.last-priority`) and an aged ticket is waiting, the next slot does not go to a priority ticket—priority and aged tickets take turns.
+
+An **exclusive (`--exclusive`)** ticket starts only when it reaches the head of the queue. No ticket behind an exclusive ticket may pass it.
+
+## Installation and Rollback
+
+### heavy-queue Core
+
+Designed for macOS (`launchd`). Build the Rust release binary first, then run `scripts/install.sh`:
+
+```sh
+cargo build --release
+bash scripts/install.sh
+```
+
+`scripts/install.sh` installs the following files and loads the LaunchAgent:
+
+| Destination | Contents |
+|---|---|
+| `~/.local/bin/heavy-queue-decider` | Decider binary |
+| `~/.local/lib/heavy-queue/heavy_queue.py` | Client script |
+| `~/.local/bin/heavy-queue` | Symlink to `heavy_queue.py` |
+| `~/Library/LaunchAgents/local.heavy-queue.decider.plist` | Resident decider LaunchAgent (generated from `launchd/local.heavy-queue.decider.plist.in`) |
+
+You can override destinations with `HEAVY_QUEUE_BIN`, `HEAVY_QUEUE_LIB`, and `HEAVY_QUEUE_AGENTS`. Passing `--no-launchd` writes the plist without calling `launchctl`.
+
+If the previous self-judging Python copy (`~/.local/lib/heavy-queue/check_pr_queue.py`) is present, you can roll back with `scripts/rollback.sh`:
+
+```sh
+bash scripts/rollback.sh
+```
+
+`rollback.sh` points `~/.local/bin/heavy-queue` back to `check_pr_queue.py`, unloads the LaunchAgent, and deletes the plist. It leaves `~/.local/bin/heavy-queue-decider` in place so any already-queued new clients can finish via an on-demand decider; once `heavy-queue status` shows no tickets from the new client, you can delete the binary.
+
+### heavy-queue-remote-check
+
+After installing `heavy-queue`, install the remote check wrapper:
+
+```sh
+bash remote-check/install.sh
+```
+
+This installs `~/.local/lib/heavy-queue-remote-check/` and `~/.local/bin/heavy-queue-remote-check`, and creates a default `~/.config/heavy-queue-remote-check/hosts` if missing. Build the container image on each host once per `IMAGE_TAG` through the dedicated remote queue:
+
+```sh
+HEAVY_QUEUE_DIR=~/.cache/heavy-queue-remote-check/queue \
+HEAVY_QUEUE_CONFIG=~/.config/heavy-queue-remote-check/slots \
+  heavy-queue run -- ~/.local/lib/heavy-queue-remote-check/image.sh build
+```
+
+Use `image.sh` for inspection and cleanup:
+
+- `image.sh inventory`: List images, volumes, containers, and builder cache on each host
+- `image.sh clean`: Remove old image tags and builder cache (keeps volumes)
+- `image.sh purge`: Remove the builder, all image tags, volumes, and remote state directory
+
+## Usage
+
+### Running Commands (`run`)
+
+```sh
+# Run through the regular queue
+heavy-queue run -- cargo test
+
+# Run exclusively when nothing else is running (benchmarks / measurements)
+heavy-queue run --exclusive -- cargo bench
+
+# Run ahead of regular tickets (reason in <kind>:#<number> format is required)
+heavy-queue run --priority bug:#1510 -- cargo test
+```
+
+The `--priority` reason is shown in `heavy-queue status`. `--exclusive` and `--priority` cannot be combined.
+
+### Checking Queue Status (`status`)
+
+```sh
+heavy-queue status
+```
+
+Prints the concurrency limit, config and queue paths, decider PID, running and waiting tickets (PID, worktree, enqueued time, start time), and any `cargo` / `rustc` processes running outside the queue.
+
+### Environment Variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `HEAVY_QUEUE_DIR` | `~/.cache/fraktor-rs/check-pr-queue` | Queue directory (legacy alias: `FRAKTOR_CHECK_PR_QUEUE_DIR`) |
+| `HEAVY_QUEUE_CONFIG` | `~/.config/heavy-queue/slots` | Concurrency limit file |
+| `HEAVY_QUEUE_SLOTS` | unset | Lower the concurrency limit for this run only (integer >= 1; legacy alias: `FRAKTOR_CHECK_PR_SLOTS`) |
+| `HEAVY_QUEUE_DECIDER` | auto-detected | Explicit path to `heavy-queue-decider` |
+
+`HEAVY_QUEUE_CONFIG` is read by the decider. The LaunchAgent's resident decider always reads the default `~/.config/heavy-queue/slots`.
+
+### Remote Execution on Spark (`heavy-queue-remote-check`)
+
+Runs `fraktor-rs`'s `scripts/check_pr.sh` inside a throwaway container on DGX Spark hosts (`spark1`, `spark2`, etc.).
+
+```sh
+# Run from inside a worktree
+heavy-queue-remote-check --all
+
+# Specify repository path and priority reason
+heavy-queue-remote-check --repo /path/to/worktree --priority bug:#1510
+
+# Inspect the remote queue, host memory, and running containers
+heavy-queue-remote-check status
+```
+
+- **Separate queue from the Mac**: Waits in `~/.cache/heavy-queue-remote-check/queue` with limit `~/.config/heavy-queue-remote-check/slots` (sum of host slots in `hosts`), so remote runs never hold a Mac queue slot.
+- **Host configuration**: List one host per line in `~/.config/heavy-queue-remote-check/hosts` as `<ssh host> <slots> <volume yes|no>` (`spark3` and `spark4` are dedicated CI runners and must not be listed).
+- **Isolation and resource limits**: Only commits not in `origin/main` are sent as a `git bundle` over stdin. No host directories, keys, tokens, or Docker sockets are passed to the container. Containers run with `--cap-drop ALL`, `no-new-privileges`, and defaults `--cpus 8 --memory 6g --memory-swap 6g --pids-limit 8192`, `HQRC_JOBS=4`, timeout 3,600 s (configurable via `HQRC_MEMORY_GIB`, `HQRC_FLOOR_GIB`, `HQRC_CPUS`, `HQRC_JOBS`, `HQRC_TIMEOUT_S`).
+- **Automatic fallback to the Mac**: Releases the remote ticket and queues locally via `heavy-queue run -- env FRAKTOR_CHECK_PR_LOCAL=1 FRAKTOR_CHECK_PR_QUEUED=1 bash scripts/check_pr.sh ...` when any of the following occurs:
+  - The worktree has uncommitted or untracked files.
+  - `FRAKTOR_CHECK_PR_LOCAL=1` is set.
+  - `hosts` is empty, or every host fails SSH, lacks free memory, has all slots busy, is missing the image, or does not have its inference container running (default: `spark-ds41f`).
+  - SSH drops mid-run, host free memory falls below the floor (default: 6 GiB) and the watcher stops the container, container setup (clone, etc.) fails, or the container is OOM-killed.
+- Once the container emits a result line (`heavy-queue-remote-check: exit <N>`), that exit code is final; a failed check is never rerun on the Mac.
+
+See [remote-check/README.md](remote-check/README.md) for more details.
+
+## Concurrency Limit Configuration
+
+Write a single positive integer to `~/.config/heavy-queue/slots`. If the file is missing or invalid, the limit defaults to `3`.
+
+The decider rereads this file on every 250 ms pass, so changes take effect immediately without restarting the decider.
+
+In operation, an external load watcher adjusts this file up or down based on machine load. To temporarily override the limit manually, edit the same file.
+
+## What Not to Do
+
+### Do Not Nest Calls (#8)
+
+Do not call `heavy-queue-remote-check` or another `heavy-queue run` from inside `heavy-queue run`.
+
+After waiting in its separate remote queue, `heavy-queue-remote-check` clears `HEAVY_QUEUE_HELD` when falling back to the Mac and queues in the Mac's list. If it was invoked from inside `heavy-queue run`, it waits for the Mac slot held by its own outer ticket and deadlocks—blocking the entire queue when the limit is 1. Always invoke `heavy-queue-remote-check` directly, never wrapped in `heavy-queue run` (detecting nested calls and failing immediately is tracked in [#8](https://github.com/j5ik2o/heavy-queue/issues/8)).
+
+Calling `heavy-queue run --exclusive` from inside a regular `heavy-queue run` slot also fails with an error.
+
+### Do Not Kill by Pattern
+
+Do not use pattern-based kills such as `pkill -f`. They can hit the decider or tickets belonging to other worktrees.
+
+In addition, sending `SIGKILL` to a ticket owner (`heavy-queue`) releases its lock so the decider drops the ticket, while leaving the child command running outside the queue. To stop a specific job, find its PID with `heavy-queue status` and send `SIGTERM` (`kill <pid>`). The owner forwards `SIGTERM` / `SIGHUP` to its child command and cleans up the ticket.
+
+## Correctness of the Decision Logic
+
+The decision logic (`src/decide.rs`) is isolated as a pure module with no I/O and verified by both formal proofs and randomized parity testing. See [REPORT.md](REPORT.md) for the full report.
+
+- **Lean 4 + Aeneas proofs (`lean/`)**: `src/decide.rs` is translated via Charon and Aeneas (`-loops-to-rec`) into `lean/HeavyQueue/Decide.lean`, and properties are proved in `lean/HeavyQueue/Spec.lean`, `Refine.lean`, and `Properties.lean`:
+  - Main refinement theorem `may_start_spec`: For every in-bounds index, `may_start` terminates without overflow, out-of-bounds access, or infinite loops, and returns `true` if and only if `starts` holds.
+  - Concurrency limits: `within_limit`, `one_at_a_time`, `exclusive_only_at_head`, `never_passes_exclusive`, `legacy_within_position`.
+  - Priority and last-slot rule: `priority_within_share`, `no_priority_past_share`, `last_slot_kept_for_others`.
+  - Ordering and aged-ticket protection: `least_key_first`, `aged_passed_only_by_priority_or_older`.
+  - Progress: `some_candidate_starts`, `head_exclusive_starts`.
+  - Only standard Lean axioms (`propext`, `Classical.choice`, `Quot.sound`) are used, with no `sorry` or `native_decide` (`lean/Axioms.lean`).
+- **Oracle and parity checks (`oracle/`, `parity/`)**: `oracle/tiered_rule.py` is an independent Python reference written from the specification, alongside the `sha256`-pinned previous Python rule (`oracle/check_pr_queue_rules.py`). `parity/parity.py` compares Rust (`decide-cases`) against the reference across 183,000 randomized queues (981,823 indices) with zero mismatches, and checks agreement with the pinned rule on queues without priority or aged tickets.
+- **Property checks and mutation testing**: `src/bin/check-properties.rs` independently checks the theorem statements on randomized queues in Rust. `scripts/mutants.py` injects single-point faults into `src/decide.rs` and verifies that every semantically changing mutant is caught by Lean, `parity.py`, and `check-properties` (results in `results/`).
+- **Outside the proof**: File I/O, `flock`, `ps` parsing, decider restarts, and coexistence with older self-judging copies are verified by `cargo test`, `tests/pass_property.rs`, and `tests/test_decider.py` (real-process tests).
+
+## Logs and Troubleshooting
+
+### Log Locations
+
+| Log | Path | Contents |
+|---|---|---|
+| Decider event log | `~/.cache/fraktor-rs/check-pr-queue/decider-events.log` | One line per `start`, `skip`, or `take-back`. Rotates to `.1` past 10 MB (located inside `HEAVY_QUEUE_DIR` if overridden) |
+| Resident decider stderr | `~/Library/Logs/heavy-queue-decider.log` | Error output from the LaunchAgent `heavy-queue-decider` |
+| On-demand decider log | `<queue-dir>/.decider.log` | Output from a client-spawned on-demand decider |
+| remote-check event log | `~/.local/state/heavy-queue-remote-check/events.log` | Remote run starts, completions, host skips, and Mac fallback reasons |
+| remote-check output | `~/.cache/fraktor-rs/check-pr-logs/<time>-<worktree>-remote-<pid>.log` | Combined stdout/stderr for each remote run (`FRAKTOR_CHECK_PR_LOG_DIR` overrides) |
+
+### Troubleshooting (Finding Stalled Tickets)
+
+1. **Check the queue and decider**:
+   ```sh
+   heavy-queue status
+   ```
+   If it reports that no decider is running, inspect `launchctl print gui/$(id -u)/local.heavy-queue.decider` and `~/Library/Logs/heavy-queue-decider.log`.
+2. **Inspect a running ticket that has not finished (#9)**:
+   Take the PID shown by `heavy-queue status` and check the CPU usage and elapsed time of its child processes:
+   ```sh
+   ps -o pid,ppid,stat,pcpu,etime,command -p <pid>
+   ps -Ao pid,ppid,stat,pcpu,etime,command | awk -v p=<pid> '$2 == p'
+   ```
+   If the ticket has been running for a long time while its child processes stay near 0% CPU, it may be stuck in a nested wait (#8) or stopped (`SIGSTOP`). Verify before sending `SIGTERM` to that PID. Automatic detection and reporting of stalled running tickets in `status` and `decider-events.log` is tracked in [#9](https://github.com/j5ik2o/heavy-queue/issues/9) (the decider will not automatically kill tickets).
+3. **Trace recent decisions**:
+   ```sh
+   tail -n 30 ~/.cache/fraktor-rs/check-pr-queue/decider-events.log
+   ```
+   Shows which tickets were started, skipped, or taken back, along with the reason (`priority`, `waited over an hour`, `fair order`, `exclusive ticket at the head of the queue`, etc.).
