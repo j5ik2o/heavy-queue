@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run inside one `heavy-queue run`: execute each spool/*.job as it appears, exit after IDLE seconds without one.
 set -u
-SPOOL=$(cd "$(dirname "$0")/../spool" && pwd)
+SPOOL=$(cd "${SPOOL:-$(dirname "$0")/../spool}" && pwd)
 IDLE=${IDLE:-900}
 last=$(date +%s)
 echo "worker $$ started $(date)" >> "$SPOOL/worker.log"

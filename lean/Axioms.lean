@@ -15,3 +15,6 @@ import HeavyQueue
 #print axioms heavy_queue.spec.last_slot_kept_for_others
 #print axioms heavy_queue.spec.chosen_loop_spec
 #print axioms heavy_queue.spec.waiting_loop_spec
+#print axioms heavy_queue.spec.one_per_kind
+#print axioms heavy_queue.spec.kind_does_not_block_others
+#print axioms heavy_queue.spec.kind_free_spec

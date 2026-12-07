@@ -89,6 +89,7 @@ pub fn decisions(
             exclusive: t.exclusive,
             started: t.started,
             repo: t.repo.clone(),
+            kind: t.kind.clone(),
             requested: t.requested,
             priority: t.priority.clone(),
             ages: t.ages,
@@ -361,6 +362,8 @@ pub fn describe(t: &TicketFile, offset: i64) -> String {
     let enqueued = clock(t.enqueued, offset);
     let mark = if t.exclusive {
         " [独占]".to_string()
+    } else if let Some(kind) = &t.kind {
+        format!(" [種類 {kind}]")
     } else {
         t.priority.as_deref().filter(|p| !p.is_empty()).map_or(String::new(), |p| format!(" [優先 {p}]"))
     };

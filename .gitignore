@@ -2,3 +2,4 @@ target/
 spool/
 lean/.lake/
 lean/vendor/
+spool-lean/

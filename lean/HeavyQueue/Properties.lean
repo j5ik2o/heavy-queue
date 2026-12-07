@@ -6,7 +6,7 @@ open Aeneas Aeneas.Std Result
 index inside the queue (no overflow, no index out of bounds, no endless loop) and answers `true`
 exactly when `starts` holds. The lemmas below are about `starts`, and `may_start_implies` turns
 each into a statement about the code. The words (`running`, `lim`, `tierOf`, `loadOf`,
-`hasRoom`, `candidate`, `prioAllowed`, `before`) are defined in Spec.lean. -/
+`hasRoom`, `kindFree`, `runKind`, `candidate`, `prioAllowed`, `before`) are defined in Spec.lean. -/
 
 namespace heavy_queue.spec
 open heavy_queue
@@ -66,9 +66,18 @@ theorem within_limit {i : Nat} (hs : starts machine now last ts i) (hx : ts[i]!.
     {r : Usize} (hr : ts[i]!.repo = some r) :
     running machine ts < lim machine ts[i]! ∧ lim machine ts[i]! ≤ machine.val ∧ ts[i]!.started = false := by
   have hc := (starts_fair hs hx hr).1.1
-  refine ⟨hc.2.2.2.2, ?_, hc.2.1⟩
+  refine ⟨hc.2.2.2.2.1, ?_, hc.2.1⟩
   unfold lim limOf
   split <;> scalar_tac
+
+/-- 元帥 msg_cb335872c5c3. A ticket of a kind starts only while no running ticket is of that kind.
+With `one_at_a_time`, one decision starts at most one ticket, so at most one of a kind runs. -/
+theorem one_per_kind {i : Nat} (hs : starts machine now last ts i) (hx : ts[i]!.exclusive = false)
+    {r : Usize} (hr : ts[i]!.repo = some r) {c : Usize} (hk : ts[i]!.kind = some c) :
+    runKind machine ts c = 0 := by
+  have hf := (starts_fair hs hx hr).1.1.2.2.2.2.2
+  simp only [kindFree, hk] at hf
+  exact hf
 
 /-- An older copy's ticket starts only within its own limit by position. -/
 theorem legacy_within_position {i : Nat} (hs : starts machine now last ts i)
@@ -166,11 +175,14 @@ theorem allowed_iff {tickets : Slice Ticket} {machine run orun : Usize} {now : O
   · rw [haw]
 
 /-- Informal proof. Run the code's pieces on the queue: `chosen` returns the least candidate,
-which exists when any candidate does, and `may_start` lets it start. -/
+which exists when any candidate does, and `may_start` lets it start. The ticket that starts is a
+candidate itself. -/
 theorem some_candidate_starts (tickets : Slice Ticket) (machine : Usize) (now : Option U64) (last : Bool)
     {j : Nat} (hc : candidate machine now tickets.val (running machine tickets.val)
       (prioAllowed machine now tickets.val (running machine tickets.val) last) j) :
     ∃ i : Usize, i.val < tickets.length ∧
+      candidate machine now tickets.val (running machine tickets.val)
+        (prioAllowed machine now tickets.val (running machine tickets.val) last) i.val ∧
       decide.may_start tickets i machine now last ⦃ b => b = true ⦄ := by
   obtain ⟨run, hrun⟩ := WP.spec_exists (running_count_spec tickets machine)
   obtain ⟨ow, how⟩ := WP.spec_exists (waiting_spec tickets machine now run false)
@@ -178,7 +190,7 @@ theorem some_candidate_starts (tickets : Slice Ticket) (machine : Usize) (now : 
   obtain ⟨orun, horun⟩ := WP.spec_exists (others_running_spec tickets machine)
   -- A candidate has room, so fewer tickets run than the machine-wide limit.
   have hroom : run.val + 1 ≤ Usize.max := by
-    have hl := hc.1.2.2.2.2
+    have hl := hc.1.2.2.2.2.1
     have hlm : lim machine tickets.val[j]! ≤ machine.val := by
       unfold lim limOf
       split <;> scalar_tac
@@ -195,7 +207,7 @@ theorem some_candidate_starts (tickets : Slice Ticket) (machine : Usize) (now : 
     obtain ⟨hcb, hmin⟩ := ho
     have hcb' := (candidate_congr hal').mp hcb
     have hbl : b.val < tickets.length := hcb'.1.1
-    refine ⟨b, hbl, ?_⟩
+    refine ⟨b, hbl, hcb', ?_⟩
     have hx : tickets.val[b.val]!.exclusive = false := hcb'.1.2.2.2.1 b.val (Nat.le_refl _)
     obtain ⟨r, hr⟩ := Option.isSome_iff_exists.mp hcb'.1.2.2.1
     have hs : starts machine now last tickets.val b.val := by
@@ -206,6 +218,27 @@ theorem some_candidate_starts (tickets : Slice Ticket) (machine : Usize) (now : 
     refine WP.spec_mono (may_start_spec tickets b machine now last hbl) ?_
     intro v hv
     exact hv.mpr hs
+
+/-- 元帥 msg_cb335872c5c3. A ticket whose kind runs does not hold the queue: while one waits, a
+ticket that is not a priority ticket and has room (of another kind, or of none) means some ticket
+starts, and it is not the waiting one. (Informal proof: the ticket with room is a candidate
+whatever the priority share; `some_candidate_starts` gives a candidate that starts, and the waiting
+ticket is no candidate, since its kind is not free.) -/
+theorem kind_does_not_block_others (tickets : Slice Ticket) (machine : Usize) (now : Option U64) (last : Bool)
+    {a j : Nat} {c : Usize} (hka : tickets.val[a]!.kind = some c) (hbusy : 0 < runKind machine tickets.val c)
+    (hj : hasRoom machine tickets.val (running machine tickets.val) j) (hpj : tickets.val[j]!.priority = false) :
+    ∃ i : Usize, i.val < tickets.length ∧ i.val ≠ a ∧
+      decide.may_start tickets i machine now last ⦃ b => b = true ⦄ := by
+  have hcj : candidate machine now tickets.val (running machine tickets.val)
+      (prioAllowed machine now tickets.val (running machine tickets.val) last) j :=
+    ⟨hj, fun h0 => by rw [(tier_zero_iff _).mp h0] at hpj; simp at hpj⟩
+  obtain ⟨i, hil, hci, hstart⟩ := some_candidate_starts tickets machine now last hcj
+  refine ⟨i, hil, ?_, hstart⟩
+  intro hia
+  have hf := hci.1.2.2.2.2.2
+  rw [hia] at hf
+  simp only [kindFree, hka] at hf
+  exact absurd hf (Nat.pos_iff_ne_zero.mp hbusy)
 
 /-- An exclusive ticket at the head of the queue starts. -/
 theorem head_exclusive_starts (tickets : Slice Ticket) (machine : Usize) (now : Option U64) (last : Bool)

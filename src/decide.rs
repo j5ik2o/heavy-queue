@@ -1,6 +1,7 @@
 //! Which waiting ticket may start, without input or output: the tiered rule of 2026-12-07
-//! (oracle/tiered_rule.py), which on queues with no priority ticket and no ticket that waited
-//! AGED_TICKS answers as `may_start` of check_pr_queue_rules.py.
+//! (oracle/tiered_rule.py) with kind tickets (oracle/kind_rule.py). On queues with no kind ticket
+//! it answers as the tiered rule, and on queues with no priority ticket and no ticket that waited
+//! AGED_TICKS as `may_start` of check_pr_queue_rules.py.
 //!
 //! Aeneas translates this module to Lean (lean/HeavyQueue/Decide.lean), so it uses only
 //! `while` loops over indices, `usize` and `u64`, and no iterators, floats or traits.
@@ -17,6 +18,8 @@ pub struct Ticket {
     pub started: bool,
     /// The repository, as a number the boundary gives each name; `None` for an older copy's ticket.
     pub repo: Option<usize>,
+    /// The kind (lean, apalache), as a number the boundary gives each name: one of a kind runs at a time.
+    pub kind: Option<usize>,
     pub requested: Option<usize>,
     pub priority: bool,
     pub ages: bool,
@@ -81,6 +84,36 @@ pub fn running_in_repo(tickets: &[Ticket], machine: usize, repo: usize) -> usize
     count
 }
 
+/// How many running tickets are of `kind`.
+pub fn running_of_kind(tickets: &[Ticket], machine: usize, kind: usize) -> usize {
+    let mut count = 0;
+    let mut position = 0;
+    while position < tickets.len() {
+        let ticket = &tickets[position];
+        if is_running(ticket, position, machine) {
+            match ticket.kind {
+                Some(other) => {
+                    if other == kind {
+                        count += 1;
+                    }
+                }
+                None => {}
+            }
+        }
+        position += 1;
+    }
+    count
+}
+
+/// Whether no running ticket is of the ticket's kind. A ticket whose kind runs is no candidate and
+/// does not count as waiting, so the tickets behind it pass it.
+pub fn kind_free(tickets: &[Ticket], machine: usize, ticket: &Ticket) -> bool {
+    match ticket.kind {
+        None => true,
+        Some(kind) => running_of_kind(tickets, machine, kind) == 0,
+    }
+}
+
 pub fn exclusive_before(tickets: &[Ticket], index: usize) -> bool {
     let mut position = 0;
     while position < index {
@@ -118,14 +151,14 @@ pub fn tier(ticket: &Ticket, now: Option<u64>) -> usize {
     }
 }
 
-/// A ticket the order may choose, before the priority cap: it waits, writes a repository, and
-/// its own limit leaves room. The caller stops at the first exclusive ticket.
-pub fn has_room(ticket: &Ticket, machine: usize, running: usize) -> bool {
+/// A ticket the order may choose, before the priority cap: it waits, writes a repository, its own
+/// limit leaves room, and no ticket of its kind runs. The caller stops at the first exclusive ticket.
+pub fn has_room(tickets: &[Ticket], ticket: &Ticket, machine: usize, running: usize) -> bool {
     if ticket.started || running >= limit(machine, ticket.requested) {
         return false;
     }
     match ticket.repo {
-        Some(_) => true,
+        Some(_) => kind_free(tickets, machine, ticket),
         None => false,
     }
 }
@@ -161,7 +194,7 @@ pub fn waiting(tickets: &[Ticket], machine: usize, now: Option<u64>, running: us
         if ticket.exclusive {
             return false;
         }
-        if has_room(ticket, machine, running) && sought(tier(ticket, now), aged_only) {
+        if has_room(tickets, ticket, machine, running) && sought(tier(ticket, now), aged_only) {
             return true;
         }
         position += 1;
@@ -205,7 +238,7 @@ pub fn load(tickets: &[Ticket], machine: usize, level: usize, repo: usize) -> us
 }
 
 /// The candidate with the least (tier, load, position). Priority tickets are candidates only
-/// when `allowed`.
+/// when `allowed`, and a ticket whose kind runs never is.
 pub fn chosen(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usize, allowed: bool) -> Option<usize> {
     let mut best: Option<usize> = None;
     let mut best_tier = 0;
@@ -216,7 +249,7 @@ pub fn chosen(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usi
         if ticket.exclusive {
             break;
         }
-        if !ticket.started && running < limit(machine, ticket.requested) {
+        if has_room(tickets, ticket, machine, running) {
             match ticket.repo {
                 Some(repo) => {
                     let level = tier(ticket, now);

@@ -1,0 +1,50 @@
+#!/bin/bash
+# heavy-queue-quint-verify: run `quint verify` (Apalache) for the HEAD of a worktree in a
+# throwaway container on a Spark host, through heavy-queue-remote-check with the image
+# "quint" (images/quint). When Spark cannot take it (no host, busy, low memory, ssh cut,
+# uncommitted files, ...), it runs on the Mac as `heavy-queue run --kind apalache`, so at
+# most one Apalache runs on the Mac at a time. The run's output is quint's; the last line
+# says where it ran, its exit code and its wall time.
+#
+# Usage (from a worktree, or with --repo):
+#   heavy-queue-quint-verify [--repo DIR] -- <args of quint verify>
+#   e.g. heavy-queue-quint-verify -- --invariant=safety --max-steps=10 specs/queue.qnt
+#
+# The .qnt files of HEAD are checked: only commits are sent. An uncommitted or untracked .qnt
+# file sends the run to the Mac, on the worktree as is; other uncommitted files do not.
+# Call it outside a heavy-queue ticket: inside a plain one, heavy-queue refuses the Mac's
+# `--kind apalache` (exit 2), as Apalache would run there outside one-at-a-time.
+# A run Spark ends without a result (ssh cut, memory floor, out of memory, the hour's timeout)
+# falls back to the Mac as remote-check does; a result from quint is final.
+# Nothing else (folders of the Mac or of Spark, keys, tokens, the Docker socket) reaches
+# the container. Memory and cores: HQRC_MEMORY_GIB (default 8 here) and HQRC_CPUS (8).
+set -uo pipefail
+unset CDPATH
+# The Apalache of fraktor-rs's CI and of images/quint (APALACHE_VERSION there).
+APALACHE_VERSION=0.62.4
+self_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
+state_dir="${HQRC_STATE_DIR:-$HOME/.local/state/heavy-queue-remote-check}"
+
+repo=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo) repo=$2; shift 2 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+[ $# -gt 0 ] || { echo "usage: heavy-queue-quint-verify [--repo DIR] -- <args of quint verify>" >&2; exit 2; }
+repo="$(cd "${repo:-.}" && git rev-parse --show-toplevel)" || exit 2
+
+mkdir -p "$state_dir"
+t0=$SECONDS
+# Started in the background only to learn its pid: it logs its fallback as "pid=<pid> fallback".
+HQRC_MEMORY_GIB="${HQRC_MEMORY_GIB:-8}" HQRC_DIRTY_PATHSPEC='*.qnt' HQRC_COMMAND="quint verify --apalache-version=$APALACHE_VERSION \"\$@\"" HQRC_IMAGE_NAME=quint HQRC_KIND=apalache \
+  "$self_dir/heavy-queue-remote-check" --repo "$repo" "$@" <&0 &
+entry=$!
+wait "$entry"
+rc=$?
+where=spark
+grep -q " pid=$entry fallback " "$state_dir/events.log" 2>/dev/null && where=mac
+echo "heavy-queue-quint-verify: ran on $where, exit $rc, wall $((SECONDS - t0))s" >&2
+exit "$rc"

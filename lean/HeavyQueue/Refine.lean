@@ -203,6 +203,88 @@ theorem running_in_repo_spec (tickets : Slice Ticket) (machine repo : Usize) :
   intro r hr
   simpa using hr
 
+theorem kindFrom_at (machine : Usize) (ts : List Ticket) (c : Usize) (p : Nat) (h : p < ts.length) :
+    kindFrom machine ts c p =
+      (if isRunning machine p ts[p] && inKind c ts[p] then 1 else 0) + kindFrom machine ts c (p + 1) := by
+  rw [kindFrom]
+  simp [h]
+
+theorem kindFrom_end (machine : Usize) (ts : List Ticket) (c : Usize) (p : Nat) (h : ts.length ≤ p) :
+    kindFrom machine ts c p = 0 := by
+  rw [kindFrom]
+  simp only [show ¬ p < ts.length by scalar_tac, ↓reduceDIte]
+
+/- `running_of_kind_loop`: as `running_in_repo_loop`, counting the running tickets of kind `kind`. -/
+theorem running_of_kind_loop_spec (tickets : Slice Ticket) (machine kind count position : Usize)
+    (hp : position.val ≤ tickets.length) (hc : count.val ≤ position.val) :
+    decide.running_of_kind_loop tickets machine kind count position
+      ⦃ r => r.val = count.val + kindFrom machine tickets.val kind position.val ⦄ := by
+  unfold decide.running_of_kind_loop
+  dsimp only
+  split
+  · have hql : position.val < tickets.length := by scalar_tac
+    have hrun := kindFrom_at machine tickets.val kind position.val hql
+    step with Slice.index_usize_spec as ⟨t, ht⟩
+    step with is_running_spec as ⟨b, hb⟩
+    rw [← ht, ← hb] at hrun
+    have hstep : (if b = true then
+        (match t.kind with
+          | none => ok count
+          | some other => if other = kind then count + 1#usize else ok count)
+        else ok count) ⦃ c => c.val = count.val + (if b && inKind kind t then 1 else 0) ⦄ := by
+      split
+      · rename_i htrue
+        cases hk : t.kind with
+        | none => simp [htrue, inKind, hk]
+        | some other =>
+          simp only
+          split
+          · rename_i hother
+            step*
+            simp [htrue, inKind, hk, hother]
+            scalar_tac
+          · rename_i hother
+            simp [htrue, inKind, hk, hother]
+      · rename_i hfalse
+        simp only [Bool.not_eq_true] at hfalse
+        simp [hfalse]
+    step with hstep as ⟨count1, hcount1⟩
+    have hm : (if (b && inKind kind t) = true then 1 else 0) ≤ 1 := by split <;> simp
+    generalize (if (b && inKind kind t) = true then 1 else 0) = m at hrun hcount1 hm
+    step*
+  · rw [kindFrom_end _ _ _ _ (by scalar_tac)]
+    simp
+termination_by tickets.length - position.val
+decreasing_by all_goals scalar_tac
+
+@[step]
+theorem running_of_kind_spec (tickets : Slice Ticket) (machine kind : Usize) :
+    decide.running_of_kind tickets machine kind ⦃ r => r.val = runKind machine tickets.val kind ⦄ := by
+  unfold decide.running_of_kind runKind
+  refine WP.spec_mono
+    (running_of_kind_loop_spec tickets machine kind 0#usize 0#usize (by simp) (by simp)) ?_
+  intro r hr
+  simpa using hr
+
+-- `kind_free`: no kind, or no running ticket of the kind.
+@[step]
+theorem kind_free_spec (tickets : Slice Ticket) (machine : Usize) (t : Ticket) :
+    decide.kind_free tickets machine t ⦃ b => b = true ↔ kindFree machine tickets.val t ⦄ := by
+  unfold decide.kind_free kindFree
+  cases hk : t.kind with
+  | none => simp
+  | some c =>
+    simp only
+    step with running_of_kind_spec as ⟨n, hn⟩
+    simp only [WP.spec_ok, decide_eq_true_eq]
+    rw [← hn]
+    constructor
+    · intro h
+      rw [h]
+      rfl
+    · intro h
+      scalar_tac
+
 /-! ## `exclusive_before` -/
 
 theorem no_exclusive_succ {ts : List Ticket} {q : Nat} (hno : ∀ r < q, ts[r]!.exclusive = false)
@@ -307,11 +389,12 @@ theorem others_running_spec (tickets : Slice Ticket) (machine : Usize) :
   intro r hr
   simpa using hr
 
--- `has_room`: waiting, room under its own limit, and a repository.
+-- `has_room`: waiting, room under its own limit, a repository, and a free kind.
 @[step]
-theorem has_room_spec (t : Ticket) (machine running : Usize) :
-    decide.has_room t machine running
-      ⦃ b => b = true ↔ (t.started = false ∧ running.val < lim machine t ∧ t.repo.isSome) ⦄ := by
+theorem has_room_spec (tickets : Slice Ticket) (t : Ticket) (machine running : Usize) :
+    decide.has_room tickets t machine running
+      ⦃ b => b = true ↔ (t.started = false ∧ running.val < lim machine t ∧ t.repo.isSome ∧
+        kindFree machine tickets.val t) ⦄ := by
   unfold decide.has_room
   split
   · rename_i hs
@@ -326,17 +409,24 @@ theorem has_room_spec (t : Ticket) (machine running : Usize) :
       scalar_tac
     · rename_i hlt
       have hroom : running.val < lim machine t := by scalar_tac
-      cases hr : t.repo <;> simp [hs, hroom]
+      cases hr : t.repo with
+      | none => simp [hs, hroom]
+      | some r =>
+        simp only
+        refine WP.spec_mono (kind_free_spec tickets machine t) ?_
+        intro b hb
+        simp [hs, hroom, hb]
 
 theorem hasRoom_at {machine : Usize} {ts : List Ticket} {run q : Nat}
     (hno : ∀ r < q, ts[r]!.exclusive = false) (hx : ts[q]!.exclusive = false) (hql : q < ts.length) :
-    hasRoom machine ts run q ↔ (ts[q]!.started = false ∧ run < lim machine ts[q]! ∧ ts[q]!.repo.isSome) := by
+    hasRoom machine ts run q ↔ (ts[q]!.started = false ∧ run < lim machine ts[q]! ∧ ts[q]!.repo.isSome ∧
+      kindFree machine ts ts[q]!) := by
   unfold hasRoom
   constructor
-  · rintro ⟨_, hs, hr, _, hl⟩
-    exact ⟨hs, hl, hr⟩
-  · rintro ⟨hs, hl, hr⟩
-    refine ⟨hql, hs, hr, ?_, hl⟩
+  · rintro ⟨_, hs, hr, _, hl, hk⟩
+    exact ⟨hs, hl, hr, hk⟩
+  · rintro ⟨hs, hl, hr, hk⟩
+    refine ⟨hql, hs, hr, ?_, hl, hk⟩
     intro r hr'
     exact no_exclusive_succ hno hx r (by scalar_tac)
 
@@ -716,9 +806,8 @@ theorem chosen_loop_spec (tickets : Slice Ticket) (machine : Usize) (now : Optio
       have hx' : tickets.val[position.val]!.exclusive = false := by rw [hget]; simpa using hx
       have hroomiff := hasRoom_at (machine := machine) (run := running.val) hinv.2.1 hx' hql
       rw [hget] at hroomiff
-      have hnext : (if t.started = true then ok (best, bt, bl) else do
-          let i1 ← decide.limit machine t.requested
-          if running < i1 then
+      step with has_room_spec as ⟨b, hb⟩
+      have hnext : (if b = true then
             match t.repo with
             | none => ok (best, bt, bl)
             | some repo => do
@@ -737,40 +826,20 @@ theorem chosen_loop_spec (tickets : Slice Ticket) (machine : Usize) (now : Optio
           else ok (best, bt, bl))
           ⦃ s => ChosenInv machine now tickets.val running.val allowed s.1 s.2.1 s.2.2 (position.val + 1) ⦄ := by
         split
-        · rename_i hs
+        · rename_i hbt
+          have hroom : hasRoom machine tickets.val running.val position.val := hroomiff.mpr (hb.mp hbt)
+          cases hrepo : t.repo with
+          | none =>
+            have := (hb.mp hbt).2.2.1
+            simp [hrepo] at this
+          | some r =>
+            exact chosen_update_spec tickets machine now running allowed best bt bl position t r hget hrepo
+              hinv hql (by simpa using hx) hroom
+        · rename_i hbf
           simp only [WP.spec_ok]
           refine inv_skip hinv hql hx' ?_
           intro hc
-          have := (hroomiff.mp hc.1).1
-          simp [hs] at this
-        · rename_i hs
-          step with limit_spec as ⟨l, hl⟩
-          split
-          · rename_i hr
-            have hrl : running.val < lim machine t := by
-              unfold lim
-              rw [← hl]
-              scalar_tac
-            cases hrepo : t.repo with
-            | none =>
-              simp only [WP.spec_ok]
-              refine inv_skip hinv hql hx' ?_
-              intro hc
-              have := (hroomiff.mp hc.1).2.2
-              simp [hrepo] at this
-            | some r =>
-              have hroom : hasRoom machine tickets.val running.val position.val :=
-                hroomiff.mpr ⟨by simpa using hs, hrl, by simp [hrepo]⟩
-              exact chosen_update_spec tickets machine now running allowed best bt bl position t r hget hrepo
-                hinv hql (by simpa using hx) hroom
-          · rename_i hr
-            simp only [WP.spec_ok]
-            refine inv_skip hinv hql hx' ?_
-            intro hc
-            have hl' := (hroomiff.mp hc.1).2.1
-            unfold lim at hl'
-            rw [← hl] at hl'
-            scalar_tac
+          exact hbf (hb.mpr (hroomiff.mp hc.1))
       step with hnext as ⟨best1, bt1, bl1, hinv1⟩
       step*
   · simp only [WP.spec_ok]
@@ -879,7 +948,7 @@ theorem may_start_spec (tickets : Slice Ticket) (index machine : Usize) (now : O
       · rename_i hge
         simp only [WP.spec_ok, Bool.false_eq_true, false_iff, not_and]
         intro hc
-        have hroom := hc.1.2.2.2.2
+        have hroom := hc.1.2.2.2.2.1
         rw [hget, ← hrun] at hroom
         unfold lim at hroom
         rw [← hl] at hroom

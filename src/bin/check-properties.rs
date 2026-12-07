@@ -47,10 +47,16 @@ fn load(ts: &[Ticket], machine: usize, now: Option<u64>, k: usize) -> usize {
     (0..ts.len()).filter(|&p| running_at(ts, machine, p) && ts[k].repo.is_some() && ts[p].repo == ts[k].repo).count()
 }
 
-/// Waits, writes a repository, no exclusive ticket at or ahead, and its own limit has room.
+/// No running ticket is of the ticket's kind.
+fn kind_free(ts: &[Ticket], machine: usize, k: usize) -> bool {
+    ts[k].kind.is_none_or(|c| !(0..ts.len()).any(|p| running_at(ts, machine, p) && ts[p].kind == Some(c)))
+}
+
+/// Waits, writes a repository, no exclusive ticket at or ahead, its own limit has room, and its
+/// kind does not run.
 fn has_room(ts: &[Ticket], machine: usize, k: usize) -> bool {
     !ts[k].started && ts[k].repo.is_some() && (0..=k).all(|q| !ts[q].exclusive)
-        && running(ts, machine) < limit(machine, ts[k].requested)
+        && running(ts, machine) < limit(machine, ts[k].requested) && kind_free(ts, machine, k)
 }
 
 fn priority_allowed(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool) -> bool {
@@ -91,6 +97,9 @@ fn violations(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool) -> Ve
         if running(ts, machine) >= limit(machine, ts[i].requested) || ts[i].started {
             broken.push("within_limit");
         }
+        if !kind_free(ts, machine, i) {
+            broken.push("one_per_kind");
+        }
         if ts[i].priority && !priority_allowed(ts, machine, now, last) {
             broken.push("priority_within_its_share");
         }
@@ -118,6 +127,14 @@ fn violations(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool) -> Ve
     if (0..ts.len()).any(|j| candidate(ts, machine, now, last, j)) && fair.is_empty() {
         broken.push("some_candidate_starts");
     }
+    // A ticket whose kind runs waits; a ticket of another kind or of none, with room, still starts.
+    let blocked = (0..ts.len()).any(|a| !ts[a].started && ts[a].repo.is_some() && !kind_free(ts, machine, a));
+    let other = (0..ts.len()).any(|j| {
+        has_room(ts, machine, j) && tier(&ts[j], now) != 0 && (0..ts.len()).all(|a| ts[a].started || ts[a].kind.is_none() || ts[a].kind != ts[j].kind || kind_free(ts, machine, a))
+    });
+    if blocked && other && fair.is_empty() {
+        broken.push("kind_does_not_block_others");
+    }
     if !ts.is_empty() && ts[0].exclusive && !may_start(ts, 0, machine, now, last) {
         broken.push("head_exclusive_starts");
     }
@@ -138,6 +155,7 @@ fn main() {
                 exclusive: rng.below(10) == 0,
                 started: rng.below(10) < 3,
                 repo: [None, Some(0), Some(1), Some(2)][rng.below(4) as usize],
+                kind: [None, None, Some(0), Some(1)][rng.below(4) as usize],
                 requested: [None, None, Some(0), Some(1), Some(2), Some(9)][rng.below(6) as usize],
                 priority: rng.below(4) == 0,
                 ages: rng.below(10) < 7,
