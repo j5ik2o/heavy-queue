@@ -132,7 +132,9 @@ fi
 mac_queue=("${priority[@]+"${priority[@]}"}")
 if [ -n "${HQRC_KIND:-}" ]; then
   # A heavy-queue from before kind tickets has no --kind: its rule for these runs is --exclusive.
-  if heavy-queue run --help 2>/dev/null | grep -q -- --kind; then mac_queue=(--kind "$HQRC_KIND"); else mac_queue=(--exclusive); fi
+  # Read the whole help first: `grep -q` in a pipe can end before the writer and fail under pipefail.
+  queue_help="$(heavy-queue run --help 2>/dev/null)"
+  if [[ "$queue_help" == *--kind* ]]; then mac_queue=(--kind "$HQRC_KIND"); else mac_queue=(--exclusive); fi
 fi
 if [ -n "${HQRC_IMAGE:-}" ]; then
   image=$HQRC_IMAGE

@@ -150,10 +150,10 @@ heavy-queue-quint-verify [--repo DIR] -- --invariant=safety --max-steps=10 specs
 切り替えの直後に、別の端末で流す。
 
 ```sh
-scripts/watch-kinds.sh 3600 5 > ~/heavy-queue-watch-$(date +%Y%m%d-%H%M).tsv
+scripts/watch-kinds.sh 3600 5 3 > ~/heavy-queue-watch-$(date +%Y%m%d-%H%M).tsv
 ```
 
-5秒ごとに、列のディレクトリの始まった札（`.started` のある札）を種類ごとに数え、`sysctl -n kern.num_files` と一緒に1行ずつ書く。終わると標準エラーに「種類ごとの同時の最大と kern.num_files の最大」を出し、どれかの種類が2本以上になった瞬間があれば終了コード 1 で終わる。読むのはファイルと sysctl だけで、何も変えない。判定役のログ（`decider-events.log`）は始めた行しか無く、終わった時刻が分からないので、同時の本数はログからではなく列のディレクトリから数える。
+5秒ごとに、列のディレクトリの始まった札（`.started` のある札）を種類ごとに数え、`sysctl -n kern.num_files` と一緒に1行ずつ書く。1時間たっても、apalache の札が3本（3つ目の引数）始まるまでは見続ける。終わると標準エラーに「種類ごとの同時の最大、見ている間に始まった札の本数（札の名前で数える）、kern.num_files の最大」を出し、どれかの種類が2本以上になった瞬間があれば終了コード 1 で終わる。読むのはファイルと sysctl だけで、何も変えない。判定役のログ（`decider-events.log`）は始めた行しか無く、終わった時刻が分からないので、同時の本数はログからではなく列のディレクトリから数える。
 
 ### 戻し方
 

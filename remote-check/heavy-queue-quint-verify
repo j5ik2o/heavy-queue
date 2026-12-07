@@ -37,12 +37,14 @@ done
 repo="$(cd "${repo:-.}" && git rev-parse --show-toplevel)" || exit 2
 
 mkdir -p "$state_dir"
-since=$(wc -l < "$state_dir/events.log" 2>/dev/null || echo 0)
 t0=$SECONDS
+# Started in the background only to learn its pid: it logs its fallback as "pid=<pid> fallback".
 HQRC_MEMORY_GIB="${HQRC_MEMORY_GIB:-8}" HQRC_DIRTY_PATHSPEC='*.qnt' HQRC_COMMAND="quint verify --apalache-version=$APALACHE_VERSION \"\$@\"" HQRC_IMAGE_NAME=quint HQRC_KIND=apalache \
-  "$self_dir/heavy-queue-remote-check" --repo "$repo" "$@"
+  "$self_dir/heavy-queue-remote-check" --repo "$repo" "$@" <&0 &
+entry=$!
+wait "$entry"
 rc=$?
 where=spark
-tail -n +"$((since + 1))" "$state_dir/events.log" 2>/dev/null | grep -q " fallback repo=$repo " && where=mac
+grep -q " pid=$entry fallback " "$state_dir/events.log" 2>/dev/null && where=mac
 echo "heavy-queue-quint-verify: ran on $where, exit $rc, wall $((SECONDS - t0))s" >&2
 exit "$rc"

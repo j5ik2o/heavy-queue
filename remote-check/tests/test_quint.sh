@@ -91,6 +91,7 @@ rm "$repo/specs/n.qnt"
 echo notes > "$repo/notes.txt"; echo x >> "$repo/.heavy-queue/remote-check.toml"
 run "other uncommitted files still run on Spark" 0 "ran spark2" "ran on spark" "!uncommitted"
 rm "$repo/notes.txt"; git -C "$repo" checkout -q .heavy-queue/remote-check.toml
+run "after fallbacks of the same repository, a Spark run still says spark" 0 "ran spark2" "ran on spark, exit 0"
 ARGS="" run "no args: usage" 2 "usage: heavy-queue-quint-verify" "!queue "
 
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
