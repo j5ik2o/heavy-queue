@@ -110,6 +110,8 @@ printf '# <owner/repo> <limit>\nexample/other 1\n' > "$tmp/config/repos"
 run "a listed repository waits in its own list, then the shared one" 0 "queue $tmp/repo-example.other
 queue $tmp/queue" "ran spark2"
 RUN_REPO="$repo" run "an unlisted repository waits only in the shared list" 0 "!queue $tmp/repo-" "queue $tmp/queue"
+printf 'example/other 0\n' > "$tmp/config/repos"
+run "a limit that is not 1 or more is refused, not ignored" 2 "is not a whole number of 1 or more" "!ran " "!queue "
 rm "$tmp/config/repos"
 
 # A name under images/ is an image this tool builds; any other name is refused.

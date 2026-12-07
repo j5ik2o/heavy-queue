@@ -168,8 +168,13 @@ if [ -z "${HQRC_DISPATCH:-}" ]; then
     HQRC_DISPATCH="$result" heavy-queue run "${priority[@]+"${priority[@]}"}" -- \
     "$self_dir/heavy-queue-remote-check" --repo "$repo" "${args[@]+"${args[@]}"}")
   # A repository with a limit holds a ticket of its own list while it waits in the shared one.
-  cap="$(awk -v r="$repo_name" '!/^[[:space:]]*(#|$)/ && tolower($1) == r { print $2; exit }' "$config_dir/repos" 2>/dev/null)"
-  if [[ "$cap" =~ ^[1-9][0-9]*$ ]]; then
+  cap="$(awk -v r="$repo_name" '!/^[[:space:]]*(#|$)/ && tolower($1) == r { print "=" $2; exit }' "$config_dir/repos" 2>/dev/null)"
+  if [ -n "$cap" ]; then
+    cap=${cap#=}
+    if ! [[ "$cap" =~ ^[1-9][0-9]*$ ]]; then
+      event "refused repo=$repo reason=the limit '$cap' of $repo_name in $config_dir/repos is not a whole number of 1 or more"
+      exit 2
+    fi
     gate="$(dirname "$queue_dir")/repo-$repo_key"
     mkdir -p "$gate" && printf '%s\n' "$cap" > "$gate.slots"
     wait_spark=(env -u HEAVY_QUEUE_HELD HEAVY_QUEUE_DIR="$gate" HEAVY_QUEUE_CONFIG="$gate.slots" \

@@ -70,7 +70,7 @@ image = "fraktor-rs"
 
 Spark で同時に走る数は、全リポジトリで `~/.cache/heavy-queue-remote-check/queue` の列（上限は `hosts` の枠の合計）を分け合う。この列の判定役は、走っている札の少ないリポジトリから始める。Mac の列と同じ「リポジトリごとの公平」で、リポジトリは origin の `<owner>/<repo>` で見分ける。
 
-`~/.config/heavy-queue-remote-check/repos` に書いたリポジトリは、書いた数までしか Spark で同時に走らない。そのリポジトリはまず自分の列（`~/.cache/heavy-queue-remote-check/repo-<owner>.<repo>`）で札を取り、それを持ったまま共有の列に並ぶ。書いていないリポジトリには、共有の列の上限のほかに上限は無い。
+`~/.config/heavy-queue-remote-check/repos` に書いたリポジトリは、書いた数までしか Spark で同時に走らない。そのリポジトリはまず自分の列（`~/.cache/heavy-queue-remote-check/repo-<owner>.<repo>`）で札を取り、それを持ったまま共有の列に並ぶ。書いていないリポジトリには、共有の列の上限のほかに上限は無い。上限に1以上の整数でない値を書くと、そのリポジトリの実行は理由を出して終了コード 2 で止まる。
 
 ```
 # <owner/repo> <Spark で同時に走る数の上限>
