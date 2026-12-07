@@ -98,6 +98,29 @@ def kind_queues(count: int, seed: int):
         yield tickets, machine, now, kinds
 
 
+def kind_slot_queues(count: int, seed: int):
+    """The last free slot, with only priority tickets running (one of them Lean): a Lean ticket that
+    is not a priority one waits behind its running kind, and a priority ticket waits. The waiting
+    Lean ticket cannot start, so it must not keep the last slot from the priority ticket."""
+    chooser = random.Random(seed)
+    for _ in range(count):
+        now = REAL_NOW + chooser.random() * 1000
+        machine = chooser.randint(2, 4)
+        tickets, kinds = [], {}
+        for position in range(machine - 1):
+            tickets.append(rules.Ticket(f"{position:02d}", 1, "/w", now - 60, False, None, False, True,
+                                        chooser.choice(("o/a", "o/b")), priority="bug:#1", ages=True))
+        kinds[tickets[0].name] = "lean"
+        waiting = [
+            rules.Ticket("50", 1, "/w", now - chooser.choice((60.0, 2 * rules.AGED_SECONDS)), False, None, False, False,
+                         "o/c", ages=True),
+            rules.Ticket("51", 1, "/w", now - 30, False, None, False, False, "o/d", priority="bug:#2", ages=True),
+        ]
+        kinds["50"] = "lean"
+        chooser.shuffle(waiting)
+        yield tickets + waiting, machine, now, kinds
+
+
 def text(value: str | None) -> str:
     return "-" if value is None else "x" + value.encode().hex()
 
@@ -137,6 +160,7 @@ def main() -> int:
             (f"kind:{seed}", (t, m, now, frozenset(x.name for x in t if chooser.random() < 0.1), chooser.random() < 0.5, k))
             for t, m, now, k in kind_queues(count, seed)
         ]
+    cases += [(f"kind-slot:11", (t, m, now, frozenset(), chooser.random() < 0.5, k)) for t, m, now, k in kind_slot_queues(2000, 11)]
     # The kind rule is the reference; with no kind ticket the tiered rule must agree with it, and on
     # plain queues the pinned rule too.
     expected, unpinned, untiered = [], 0, 0
