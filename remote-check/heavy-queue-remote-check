@@ -45,6 +45,8 @@ set -uo pipefail
 unset CDPATH
 
 self_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
+# shellcheck source=origin.sh
+. "$self_dir/origin.sh"
 config_dir="${HQRC_CONFIG_DIR:-$HOME/.config/heavy-queue-remote-check}"
 state_dir="${HQRC_STATE_DIR:-$HOME/.local/state/heavy-queue-remote-check}"
 queue_dir="${HQRC_QUEUE_DIR:-$HOME/.cache/heavy-queue-remote-check/queue}"
@@ -162,13 +164,16 @@ run_on_mac() {
 # HQRC_DIRTY_PATHSPEC narrows which uncommitted files send the run to the Mac (heavy-queue-quint-verify: *.qnt).
 [ -z "$(git status --porcelain --untracked-files=normal -- "${HQRC_DIRTY_PATHSPEC:-.}")" ] || run_on_mac "uncommitted or untracked files (only commits are sent)"
 origin_url="$(git remote get-url origin)"
-case "$origin_url" in
-  git@github.com:*) clone_url="https://github.com/${origin_url#git@github.com:}" ;;
-  https://github.com/*) clone_url="https://github.com/${origin_url#https://*github.com/}" ;;
-  *) run_on_mac "origin $origin_url is not a GitHub repository" ;;
-esac
-# owner/repo as heavy-queue names the repository of a ticket, and a key for names on Spark.
-repo_name="$(printf '%s' "${clone_url#https://github.com/}" | sed 's|/*$||; s|\.git$||' | tr 'A-Z' 'a-z')"
+# An ssh host other than github.com may be a Host alias of ~/.ssh/config: ask ssh what it resolves to.
+ssh_host="$(origin_ssh_host "$origin_url")" resolved=""
+if [ -n "$ssh_host" ] && [ "$(lower "$ssh_host")" != github.com ]; then
+  resolved="$(ssh -G -- "$ssh_host" 2>/dev/null | awk '$1 == "hostname" { print $2; exit }')"
+  [ -n "$resolved" ] || run_on_mac "origin $origin_url: ssh -G $ssh_host gave no hostname"
+fi
+github="$(github_path "$origin_url" "$resolved")" \
+  || run_on_mac "origin $origin_url is not a GitHub repository${resolved:+ (ssh resolves $ssh_host to $resolved)}"
+clone_url="https://github.com/$github"
+repo_name="$(repo_name_of "$github")"
 repo_key="$(printf '%s' "$repo_name" | tr / .)"
 [[ "$repo_name" =~ ^[a-z0-9][a-z0-9_.-]*/[a-z0-9_.-]+$ ]] || run_on_mac "origin $origin_url is not <owner>/<repo>"
 base="$(git rev-parse origin/main)" || run_on_mac "no origin/main"
