@@ -234,13 +234,19 @@ if [ -n "$command" ]; then
   runner="$(printf '%q ' --runner "$repo_key" "$(cat "$self_dir/runner.sh")")"
   inner_args+=("$command")
 fi
+kache_env=""
+if [ -z "$command" ]; then
+  case "${KACHE_DISABLED:-}" in
+    1|true|TRUE) kache_env="HQRC_KACHE_DISABLED=$(printf '%q' "$KACHE_DISABLED") " ;;
+  esac
+fi
 log_file="$log_dir/$(date +%Y%m%d-%H%M%S)-$(basename "$repo")-remote-$$.log"
 
 while read -r a h slots volume; do
   event "start repo=$repo head=${head:0:9} base=${base:0:9} host=$h mem=${a}GiB log=$log_file"
   t0=$SECONDS
   # shellcheck disable=SC2029  # the command line is built here on purpose
-  ssh "${ssh_opts[@]}" "$h" "bash -c $(printf '%q' "$entry") spark-entry $slots $volume $mem_gib $floor_gib $cpus $limit_s $image $jobs ${HQRC_WATCH_FLOOR_GIB:-$floor_gib} $runner-- $(printf '%q ' "${inner_args[@]}" "${args[@]+"${args[@]}"}")" \
+  ssh "${ssh_opts[@]}" "$h" "${kache_env}bash -c $(printf '%q' "$entry") spark-entry $slots $volume $mem_gib $floor_gib $cpus $limit_s $image $jobs ${HQRC_WATCH_FLOOR_GIB:-$floor_gib} $runner-- $(printf '%q ' "${inner_args[@]}" "${args[@]+"${args[@]}"}")" \
     < "$bundle" 2>&1 | tee -a "$log_file"
   rc=${PIPESTATUS[0]}
   line="$(grep -a '^heavy-queue-remote-check: \(exit\|setup\) ' "$log_file" | tail -1)"

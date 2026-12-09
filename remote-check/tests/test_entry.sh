@@ -164,4 +164,27 @@ out="$(runner b 'exit 3')"; rc=$?
 if [ $rc = 3 ] && [[ "$out" == *"heavy-queue-remote-check: exit 3" ]]; then
   echo "ok   runner.sh reports the command's exit"; else echo "FAIL runner.sh reports the command's exit (rc=$rc)"; echo "$out" | sed 's/^/     /'; fails=$((fails + 1)); fi
 
+# KACHE_DISABLED kill-switch propagation (fraktor-rs path only; --runner path untouched).
+check_remote_kache() {
+  local name=$1 repo_dir=$2 kache_val=$3 want_sub=$4 forbid_sub=$5
+  : > "$tmp/fake.log"; : > "$tmp/remote"
+  (cd "$repo_dir" && PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/fake.log" FAKE_REMOTE="$tmp/remote" HQRC_CONFIG_DIR="$tmp/config" HQRC_STATE_DIR="$tmp/state" \
+    HQRC_QUEUE_DIR="$tmp/queue" FRAKTOR_CHECK_PR_LOCAL='' FRAKTOR_CHECK_PR_LOG_DIR="$tmp/logs" KACHE_DISABLED="$kache_val" \
+    "$here/heavy-queue-remote-check" --all >/dev/null 2>&1)
+  local rc=$? remote
+  remote="$(cat "$tmp/remote")"
+  local ok=1
+  [ "$rc" = 0 ] || ok=0
+  [ -z "$want_sub" ] || [[ "$remote" == *"$want_sub"* ]] || ok=0
+  [ -z "$forbid_sub" ] || [[ "$remote" != *"$forbid_sub"* ]] || ok=0
+  if [ $ok = 1 ]; then echo "ok   $name"; else echo "FAIL $name (rc=$rc)"; echo "     remote: ${remote:0:300}"; fails=$((fails + 1)); fi
+}
+check_remote_kache "KACHE_DISABLED=1 propagates HQRC_KACHE_DISABLED=1 on fraktor-rs path" "$repo" "1" "HQRC_KACHE_DISABLED=1 bash -c " ""
+check_remote_kache "KACHE_DISABLED=true propagates HQRC_KACHE_DISABLED=true on fraktor-rs path" "$repo" "true" "HQRC_KACHE_DISABLED=true bash -c " ""
+check_remote_kache "KACHE_DISABLED=TRUE propagates HQRC_KACHE_DISABLED=TRUE on fraktor-rs path" "$repo" "TRUE" "HQRC_KACHE_DISABLED=TRUE bash -c " ""
+check_remote_kache "KACHE_DISABLED=0 does not disable kache on fraktor-rs path" "$repo" "0" "" "HQRC_KACHE_DISABLED="
+check_remote_kache "KACHE_DISABLED unset does not pass HQRC_KACHE_DISABLED" "$repo" "" "" "HQRC_KACHE_DISABLED="
+setting 'command = "true"' 'image = "fraktor-rs"'
+check_remote_kache "other repo (--runner) ignores KACHE_DISABLED and stays untouched" "$other" "1" "--runner example.other " "HQRC_KACHE_DISABLED="
+
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

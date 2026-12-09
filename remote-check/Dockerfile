@@ -10,6 +10,8 @@ ARG RUST_STABLE=1.100.1
 ARG NODE_VERSION=22.12.0
 ARG UV_VERSION=0.8.0
 ARG PEKKO_COMMIT=9fbd2283b1cf701c90a1223bf621942c191db61f
+ARG KACHE_VERSION=2.5.1
+ARG KACHE_SHA256=183f6c69006fe37741bd0c2deb56747815349f7760695262dbca71b1bb83de93
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git jq unzip xz-utils zstd zip file \
@@ -17,6 +19,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/* \
  && curl -fsSL https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-arm64.tar.xz | tar xJ -C /usr/local --strip-components=1 \
  && curl -fsSL https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-aarch64-unknown-linux-gnu.tar.gz | tar xz -C /usr/local/bin --strip-components=1 \
+ && curl -fsSL -o /tmp/kache.tar.gz \
+      "https://github.com/kunobi-ninja/kache/releases/download/v${KACHE_VERSION}/kache-aarch64-unknown-linux-musl.tar.gz" \
+ && echo "${KACHE_SHA256}  /tmp/kache.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/kache.tar.gz -C /usr/local/bin kache kache-engine \
+ && chmod 0755 /usr/local/bin/kache /usr/local/bin/kache-engine \
+ && rm /tmp/kache.tar.gz \
+ && /usr/local/bin/kache --version && /usr/local/bin/kache-engine --version \
  && node --version && uv --version
 RUN useradd -m -s /bin/bash runner && mkdir -p /cache && chown runner:runner /cache
 USER runner
