@@ -31,7 +31,7 @@ state=$HOME/.cache/heavy-queue-remote-check
 mkdir -p "$state"
 
 say() { echo "heavy-queue-remote-check[$(hostname -s)]: $*" >&2; }
-avail_gib() { awk '/^MemAvailable/{printf "%d", $2/1048576}' /proc/meminfo; }
+avail_gib() { awk '/^MemAvailable/{printf "%d", $2/1048576}' "${HQRC_MEMINFO:-/proc/meminfo}"; }
 
 for inference in ${HQRC_INFERENCE:-spark-ds41f}; do
   if [ "$(docker inspect -f '{{.State.Running}}' "$inference" 2>/dev/null)" != true ]; then
@@ -63,12 +63,49 @@ cleanup() { docker rm -f "$name" >/dev/null 2>&1; [ -n "${watch:-}" ] && kill "$
 trap cleanup EXIT
 trap 'exit 129' HUP INT TERM PIPE
 
+kache_is_disabled() {
+  case "${HQRC_KACHE_DISABLED:-}" in
+    1|true|TRUE) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 volume_args=()
 if [ "$volume" = yes ]; then
   cache=$label-cache-${repo_key:+$repo_key-}$slot
   docker volume inspect "$cache" >/dev/null 2>&1 \
     || docker volume create --label "$label=1" "$cache" >/dev/null
   volume_args=(--mount "type=volume,src=$cache,dst=/cache")
+fi
+kache_args=()
+if [ -z "$runner" ]; then
+  # fraktor-rs path only (other repos via --runner stay untouched)
+  if kache_is_disabled; then
+    kache_args+=(-e "KACHE_DISABLED=${HQRC_KACHE_DISABLED}")
+  else
+    hqrc_kache_dir="${HQRC_KACHE_LOCAL_DIR:-$HOME/.cache/fraktor-hqrc-kache}"
+    mkdir -p "$hqrc_kache_dir"
+    if command -v setfacl >/dev/null 2>&1; then
+      host_uid="$(id -u)"
+      chmod 0770 "$hqrc_kache_dir" 2>/dev/null || true
+      setfacl -m "u:${host_uid}:rwx,u:1001:rwx,g::rwx,o::---,m::rwx" \
+        -m "d:u:${host_uid}:rwx,d:u:1001:rwx,d:g::rwx,d:o::---,d:m::rwx" \
+        "$hqrc_kache_dir" 2>/dev/null || true
+    fi
+    kache_args+=(
+      -v "${hqrc_kache_dir}:/var/cache/hqrc-kache:rw"
+      -e "HQRC_KACHE_LOCAL_MOUNT=/var/cache/hqrc-kache"
+    )
+    kache_remote_dir="${HQRC_KACHE_REMOTE_DIR:-$HOME/.cache/fraktor-kache-remote}"
+    if [ -d "$kache_remote_dir" ]; then
+      # Read-only reference to CI remote cache (RW mount strictly forbidden)
+      kache_args+=(
+        -v "${kache_remote_dir}:/var/cache/kache-remote:ro"
+        -e "KACHE_REMOTE_MOUNT=/var/cache/kache-remote"
+        -e "KACHE_REMOTE_READONLY=1"
+      )
+    fi
+  fi
 fi
 if [ -n "$runner" ]; then
   run_args=(bash -c "$runner" heavy-queue-remote-check-runner)
@@ -93,7 +130,7 @@ rm -f "$state/slot-$slot.stopped"
 docker run -i --rm --name "$name" --label "$label=1" \
   --cpus "$cpus" --memory "${mem}g" --memory-swap "${mem}g" --pids-limit 8192 \
   --cap-drop ALL --security-opt no-new-privileges \
-  -e "HQRC_JOBS=$jobs" "${volume_args[@]}" \
+  -e "HQRC_JOBS=$jobs" "${volume_args[@]+"${volume_args[@]}"}" "${kache_args[@]+"${kache_args[@]}"}" \
   --entrypoint timeout "$image" --signal=KILL "$limit" "${run_args[@]}" "$@"
 rc=$?
 if [ -f "$state/slot-$slot.stopped" ]; then

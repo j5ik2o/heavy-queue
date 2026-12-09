@@ -46,10 +46,58 @@ fi
 npm ci --no-audit --no-fund >/dev/null 2>&1 || setup_failed npm-ci
 echo "heavy-queue-remote-check: head $(git rev-parse --short HEAD) base $(git rev-parse --short "$base") setup $(($(date +%s) - t0))s"
 
+kache_is_disabled() {
+  case "${KACHE_DISABLED:-}" in
+    1|true|TRUE) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+kache_bin="${HQRC_KACHE_BIN:-/usr/local/bin/kache}"
+kache_engine_bin="${HQRC_KACHE_ENGINE_BIN:-/usr/local/bin/kache-engine}"
+if ! kache_is_disabled && [ -x "$kache_bin" ] && [ -x "$kache_engine_bin" ]; then
+  kache_local_dir="${HQRC_KACHE_LOCAL_MOUNT:-/tmp/kache-local}"
+  if ! mkdir -p "$kache_local_dir" 2>/dev/null || [ ! -w "$kache_local_dir" ]; then
+    kache_local_dir="/tmp/kache-local"
+    mkdir -p "$kache_local_dir"
+  fi
+  kache_runtime_dir="${HQRC_KACHE_RUNTIME_DIR:-/tmp/kache-runtime}"
+  kache_config_file="${HQRC_KACHE_CONFIG_FILE:-/tmp/kache-config.toml}"
+  mkdir -p "$kache_runtime_dir"
+  {
+    printf '[cache]\n'
+    printf 'local_store = "%s"\n' "$kache_local_dir"
+    printf 'local_max_size = "30GiB"\n'
+    printf 'runtime_dir = "%s"\n' "$kache_runtime_dir"
+    if [ -n "${KACHE_REMOTE_MOUNT:-}" ] && [ -d "${KACHE_REMOTE_MOUNT}" ]; then
+      printf 'remote_key_listing = false\n'
+      printf 'remote_readonly = true\n'
+      printf '\n[cache.remote]\n'
+      printf 'type = "filesystem"\n'
+      printf 'path = "%s"\n' "$KACHE_REMOTE_MOUNT"
+      printf 'prefix = "artifacts"\n'
+    fi
+  } > "$kache_config_file"
+  export KACHE_CONFIG="$kache_config_file"
+  export KACHE_CACHE_DIR="$kache_local_dir"
+  export KACHE_RUNTIME_DIR="$kache_runtime_dir"
+  export RUSTC_WRAPPER="$kache_bin"
+else
+  unset RUSTC_WRAPPER
+fi
+
 # The container has no machine queue; check_pr.sh must not look for one.
+# check_pr.sh (>= #2062) rejects FRAKTOR_CHECK_PR_QUEUED=1 without --core-only
+# (it refuses to bypass the host entrypoint). The repo's own queue path also
+# passes --core-only (scripts/check_pr.sh:177), so mirror it here.
 unset CARGO_TARGET_DIR
-FRAKTOR_CHECK_PR_QUEUED=1 FRAKTOR_JOBS="${HQRC_JOBS:-2}" bash scripts/check_pr.sh "$@"
+core=()
+case " $* " in *" --core-only "*) ;; *) core=(--core-only) ;; esac
+FRAKTOR_CHECK_PR_QUEUED=1 FRAKTOR_JOBS="${HQRC_JOBS:-2}" bash scripts/check_pr.sh "${core[@]+"${core[@]}"}" "$@"
 rc=$?
+if [ -x "$kache_bin" ]; then
+  "$kache_bin" daemon stop >/dev/null 2>&1 || true
+fi
 oom=$(awk '$1=="oom_kill"{print $2}' /sys/fs/cgroup/memory.events 2>/dev/null)
 if [ "${oom:-0}" != 0 ]; then
   echo "heavy-queue-remote-check: setup oom-kill-$oom"

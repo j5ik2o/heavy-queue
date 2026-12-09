@@ -21,8 +21,32 @@
 
 ## 渡さないもの・残すもの
 
-- コンテナに渡すのはコミット済みのソースの bundle だけ。Mac・Spark のフォルダ、鍵、トークン、Docker のソケット、環境変数の秘密は渡さない。`--cap-drop ALL`・`no-new-privileges`・root でない利用者・`--cpus 8 --memory 6g --memory-swap 6g --pids-limit 8192`。
-- Spark に残るもの：イメージ `heavy-queue-remote-check:<tag>`、名前つきの buildx builder `heavy-queue-remote-check` とその build cache、spark2 の名前つきボリューム `heavy-queue-remote-check-cache-<枠>`（枠ごとに1つ）（ビルドの成果と公開の依存だけ、`target` が 120GiB を超えたら次の回に消す。作業ツリーの `target/` をそこへのリンクにし、`CARGO_TARGET_DIR` は Mac と同じく設定しない。設定すると試験の fixture の cargo metadata に受け継がれ、fraktor-rs #1491 の形で試験が空振りする）、`~/.cache/heavy-queue-remote-check/` の空のロックのファイル。どれもラベル `heavy-queue-remote-check` か名前で絞れる。
+- コンテナに渡すのはコミット済みのソースの bundle だけ。Mac・Spark のフォルダ、鍵、トークン、Docker のソケット、環境変数の秘密は渡さない（`fraktor-rs` 専用経路の `kache` キャッシュマウントを除く。下の「`fraktor-rs` 経路の `kache` 分離キャッシュ」参照）。`--cap-drop ALL`・`no-new-privileges`・root でない利用者・`--cpus 8 --memory 6g --memory-swap 6g --pids-limit 8192`。
+- Spark に残るもの：イメージ `heavy-queue-remote-check:<tag>`、名前つきの buildx builder `heavy-queue-remote-check` とその build cache、spark2 の名前つきボリューム `heavy-queue-remote-check-cache-<枠>`（枠ごとに1つ）（ビルドの成果と公開の依存だけ、`target` が 120GiB を超えたら次の回に消す。作業ツリーの `target/` をそこへのリンクにし、`CARGO_TARGET_DIR` は Mac と同じく設定しない。設定すると試験の fixture の cargo metadata に受け継がれ、fraktor-rs #1491 の形で試験が空振りする）、`~/.cache/heavy-queue-remote-check/` の空のロックのファイル、`fraktor-rs` 経路専用の `~/.cache/fraktor-hqrc-kache/`。どれもラベル `heavy-queue-remote-check` か名前で絞れる。
+
+## `fraktor-rs` 経路の `kache` 分離キャッシュ
+
+`fraktor-rs` の image（`remote-check/Dockerfile`）には ARM64 向けの `kunobi-ninja/kache v2.5.1`（`kache` / `kache-engine`、`KACHE_SHA256` で SHA-256 固定）を含め、`fraktor-rs` 専用経路（`--runner` なし・`inner.sh`）でのみ 2 層分離キャッシュを有効にする。
+
+- **L1（RW・`remote-check` 専用）**: ホストの `~/.cache/fraktor-hqrc-kache`（`HQRC_KACHE_LOCAL_DIR` で変更可）を `/var/cache/hqrc-kache:rw` でマウントし、コンテナ内の `local_max_size = "30GiB"` で運用する。ホスト側 `spark-entry.sh` が作成時に `runner`（`uid=1001`）向けの POSIX ACL を付与する。
+- **L2（RO 専用・任意）**: ホストに本番 CI ランナー用の `~/.cache/fraktor-kache-remote` が存在する場合のみ `/var/cache/kache-remote:ro` で読み取り専用マウントし、`remote_readonly = true`・`remote_key_listing = false` で参照する。本番 CI キャッシュへの RW マウントは絶対に付けない。存在しないホストでは L1 のみで動作する。
+- **他リポ完全非干渉**: `.heavy-queue/remote-check.toml`（`--runner`）を使う他リポ（`fraktory` 等）では、`fraktor-hqrc-kache` / `fraktor-kache-remote` のマウントも `KACHE_*` / `RUSTC_WRAPPER` の注入も一切行わない。
+- **キルスイッチ（即時無効化）**: 呼び出し元で `KACHE_DISABLED=1`（`true`・`TRUE` も可）を指定すると、Mac `heavy-queue-remote-check` → `spark-entry.sh` → `docker run -e KACHE_DISABLED=...` → `inner.sh` 全段に伝搬し、キャッシュをマウントせず `unset RUSTC_WRAPPER` を強制する。
+
+### 日次 prune 手順（`/home/spark/.cache/fraktor-hqrc-kache`・`50GiB / 30d`）
+
+各 Spark ホストで `remote-check` 専用 L1 キャッシュの肥大化を防ぐため、日次 04:15 JST に `50GiB / 30d` で prune する cron を登録する（`prune-kache-remote.py` は本番ランナー用と同じツールを使用）：
+
+```sh
+# 1. prune 対象ディレクトリ作成と ACL 確認
+ssh <host> 'mkdir -p /home/spark/.cache/fraktor-hqrc-kache /home/spark/.local/state/kache-prune && chmod 0770 /home/spark/.cache/fraktor-hqrc-kache && setfacl -m u:spark:rwx,u:1001:rwx,g::rwx,o::---,m::rwx -m d:u:spark:rwx,d:u:1001:rwx,d:g::rwx,d:o::---,d:m::rwx /home/spark/.cache/fraktor-hqrc-kache'
+
+# 2. 日次 04:15 JST cron 登録（50GiB / 30d）
+ssh <host> '(crontab -l 2>/dev/null | grep -v "fraktor-hqrc-kache" || true; echo "15 4 * * * /usr/bin/python3 /home/spark/.local/bin/prune-kache-remote.py --root /home/spark/.cache/fraktor-hqrc-kache --max-age-days 30 --max-size 50GiB --json >> /home/spark/.local/state/kache-prune/hqrc-prune.log 2>&1") | crontab -'
+
+# 3. dry-run 検証
+ssh <host> '/usr/bin/python3 /home/spark/.local/bin/prune-kache-remote.py --root /home/spark/.cache/fraktor-hqrc-kache --max-age-days 30 --max-size 50GiB --dry-run --json'
+```
 
 ## 入れ方・片付け
 
@@ -38,6 +62,7 @@ HEAVY_QUEUE_DIR=~/.cache/heavy-queue-remote-check/queue HEAVY_QUEUE_CONFIG=~/.co
 heavy-queue-remote-check status                      # 別の列の札と、各台の空き・走っているコンテナ
 bash remote-check/rollback.sh                        # 直前の install.sh で入れ替える前の版に戻す
 bash remote-check/tests/test_entry.sh                # Mac 側の判断の試験（偽の ssh と heavy-queue）
+bash remote-check/tests/test_kache.sh                # kache 分離キャッシュ・他リポ非干渉・キルスイッチの試験
 bash remote-check/tests/test_image.sh                # image.sh の試験（偽の ssh と docker）
 bash remote-check/tests/test_fair.sh                 # 列の上限と公平の試験（本物の heavy-queue と判定役、偽の ssh）
 ```
