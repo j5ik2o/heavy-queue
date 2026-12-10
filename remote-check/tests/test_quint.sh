@@ -56,6 +56,9 @@ run() { # name expected_rc expected_in_output...
   : > "$tmp/fake.log"; : > "$tmp/remote"
   out="$(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/fake.log" FAKE_REMOTE="$tmp/remote" HQRC_CONFIG_DIR="$tmp/config" \
     HQRC_STATE_DIR="$tmp/state" HQRC_QUEUE_DIR="$tmp/queue" FRAKTOR_CHECK_PR_LOG_DIR="$tmp/logs" \
+    HQRC_BUSY_WAIT_MAX_S="${HQRC_BUSY_WAIT_MAX_S:-0}" \
+    FRAKTOR_LOCAL_RUST_PAUSE_FILE="${FRAKTOR_LOCAL_RUST_PAUSE_FILE-$tmp/no-pause.json}" \
+    HQRC_LOCAL_MIN_FREE_GIB="${HQRC_LOCAL_MIN_FREE_GIB:-0}" \
     "$here/heavy-queue-quint-verify" ${ARGS---invariant=safe specs/m.qnt} 2>&1)"
   rc=$?
   all="$out

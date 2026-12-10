@@ -14,8 +14,14 @@
 
 - 作業ツリーに未コミットか未追跡のファイルがある（送るのはコミットだけなので）。
 - origin が GitHub でない（上の「Spark の枠の分け方」の形に当たらない）。
-- どの台も ssh に答えない、空きが足りない、枠が埋まっている、イメージが無い、推論のコンテナが止まっている。
+- どの台も ssh に答えない、空きが足りない、枠が埋まっている（全ホストが `rc=75` のみのときは即戻さずジッタ付きバックオフで `HQRC_BUSY_WAIT_MAX_S` 秒〔既定 300〕まで Spark の枠空きを待機・再試行する）、イメージが無い、推論のコンテナが止まっている。
 - 走っている途中で ssh が切れた、空きが下限を割って止めた、準備（clone など）に失敗した、コンテナが OOM で殺された。
+
+Mac へ戻す直前に次のガードを確認し、引っ掛かった場合は Mac ローカル実行を拒否して終了コード 75 で終了する（Spark で成功する経路には影響しない）。
+
+- `HQRC_NO_LOCAL_FALLBACK=1`（`true`・`TRUE` も可）が指定されている。
+- `FRAKTOR_LOCAL_RUST_PAUSE_FILE`（既定 `~/.orca/bots/fraktor-ng-rs/state/rust-build-pause.json`）が存在し、`active: true` である（JSON 破損時も安全側で拒否）。
+- Mac の空き容量（`df -Pk`、既定 `/System/Volumes/Data`）が `HQRC_LOCAL_MIN_FREE_GIB`（既定 `150` GiB、`0` で無効）未満である。
 
 戻すときは、別の列の札を返してから `heavy-queue run [--priority ...] -- env FRAKTOR_CHECK_PR_LOCAL=1 FRAKTOR_CHECK_PR_QUEUED=1 bash scripts/check_pr.sh` で Mac の列に並ぶ。結果の行（`exit <N>`）が届いたら、それが最終で、落ちた検査を Mac で流し直すことはしない。
 
@@ -71,7 +77,7 @@ bash remote-check/tests/test_fair.sh                 # 列の上限と公平の�
 
 `image.sh clean` が消すのは、今の image のどれでもないタグと、builder の cache のうち `HQRC_BUILD_CACHE_DAYS`（7）日より古いものだけで、cache を丸ごとは消さない。
 
-`~/.config/heavy-queue-remote-check/hosts` は `<ssh の台> <枠> <ボリューム yes|no>` を1行ずつ。spark3・spark4 は CI のランナー専用なので書かない。設定の値は環境変数で変えられる：`HQRC_MEMORY_GIB`（6）、`HQRC_FLOOR_GIB`（6）、`HQRC_CPUS`（8）、`HQRC_JOBS`（4。Mac の `FRAKTOR_JOBS` は使わない）、`HQRC_TIMEOUT_S`（3600）。`HQRC_WATCH_FLOOR_GIB` は走っている間の見張りの下限だけを変える試験用（既定は `HQRC_FLOOR_GIB` と同じ）。
+`~/.config/heavy-queue-remote-check/hosts` は `<ssh の台> <枠> <ボリューム yes|no>` を1行ずつ。spark3・spark4 は CI のランナー専用なので書かない。設定の値は環境変数で変えられる：`HQRC_MEMORY_GIB`（6）、`HQRC_FLOOR_GIB`（6）、`HQRC_CPUS`（8）、`HQRC_JOBS`（4。Mac の `FRAKTOR_JOBS` は使わない）、`HQRC_TIMEOUT_S`（3600）、`HQRC_BUSY_WAIT_MAX_S`（300。全ホスト `rc=75` 時の最大待機秒数、`0` で待機なし）、`HQRC_BUSY_BACKOFF_MIN_S`（5）、`HQRC_BUSY_BACKOFF_MAX_S`（30）、`HQRC_BUSY_JITTER_S`（5）、`HQRC_NO_LOCAL_FALLBACK`（`1`/`true`/`TRUE` で Mac フォールバック全面禁止）、`FRAKTOR_LOCAL_RUST_PAUSE_FILE`（既定 `~/.orca/bots/fraktor-ng-rs/state/rust-build-pause.json`）、`HQRC_LOCAL_MIN_FREE_GIB`（150。Mac 空き容量下限 GiB）。`HQRC_WATCH_FLOOR_GIB` は走っている間の見張りの下限だけを変える試験用（既定は `HQRC_FLOOR_GIB` と同じ）。
 
 ## リポジトリごとの設定
 

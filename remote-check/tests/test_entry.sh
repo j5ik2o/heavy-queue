@@ -61,6 +61,9 @@ run() { # name expected_rc expected_in_log... ; env set by caller
   : > "$tmp/fake.log"; : > "$tmp/remote"
   out="$(cd "${RUN_REPO:-$repo}" && PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/fake.log" FAKE_REMOTE="$tmp/remote" HQRC_CONFIG_DIR="$tmp/config" HQRC_STATE_DIR="$tmp/state" \
     HQRC_QUEUE_DIR="$tmp/queue" FRAKTOR_CHECK_PR_LOCAL='' FRAKTOR_CHECK_PR_LOG_DIR="$tmp/logs" \
+    HQRC_BUSY_WAIT_MAX_S="${HQRC_BUSY_WAIT_MAX_S:-0}" \
+    FRAKTOR_LOCAL_RUST_PAUSE_FILE="${FRAKTOR_LOCAL_RUST_PAUSE_FILE-$tmp/no-pause.json}" \
+    HQRC_LOCAL_MIN_FREE_GIB="${HQRC_LOCAL_MIN_FREE_GIB:-0}" \
     "${RUN_ENTRY:-$here/heavy-queue-remote-check}" --all 2>&1)"
   rc=$?
   all="$out
