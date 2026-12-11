@@ -14,6 +14,8 @@ cat > "$tmp/bin/heavy-queue" <<'EOF'
 [ "$1" = --priority ] && { echo "priority $2" >> "$FAKE_LOG"; shift 2; }
 [ "$1" = -- ] && shift
 echo "queue ${HEAVY_QUEUE_DIR:-mac}" >> "$FAKE_LOG"
+# FAKE_CLEAR_HOSTS: every line of the hosts file is commented out while the run waits in the remote list
+[ -n "${FAKE_CLEAR_HOSTS:-}" ] && [ -n "${HEAVY_QUEUE_DIR:-}" ] && sed -i.bak 's/^/#/' "$FAKE_CLEAR_HOSTS"
 exec "$@"
 EOF
 cat > "$tmp/bin/ssh" <<'EOF'
@@ -28,6 +30,7 @@ fi
 host=""; for a in "$@"; do case "$a" in -o|-n) ;; *) [ -z "$host" ] && [ "${prev:-}" != -o ] && host=$a ;; esac; prev=$a; done
 cmd="${*: -1}"
 if [[ "$cmd" == awk* ]]; then
+  echo "probe $host" >> "$FAKE_LOG"
   v="FAKE_MEM_$host"; [ "${!v:-}" = cut ] && exit 255; echo "${!v:-20}"; exit 0
 fi
 cat > /dev/null
@@ -91,6 +94,30 @@ run "untracked files fall back" 0 "uncommitted or untracked" "!ran " "local chec
 rm "$repo/untracked"
 grep -q "fallback" "$tmp/state/events.log" && echo "ok   decisions are logged" || { echo "FAIL decisions are logged"; fails=$((fails + 1)); }
 run "without a setting: check_pr.sh in fraktor-rs's image, no runner" 0 "remote: 1 yes 6 6 8 3600 $("$here/image-ref.sh" fraktor-rs) 4 6 -- https://github.com/example/repo" "!--runner"
+
+# No host with a slot (missing, empty, blank or commented lines, slots 0): straight to the Mac,
+# without the remote list, its slots file or a probe of any host.
+no_host() { # name expected_rc hosts_content|missing expected...
+  local name=$1 want=$2 content=$3; shift 3
+  rm -f "$tmp/config/hosts" "$tmp/config/slots"
+  [ "$content" = missing ] || printf '%b' "$content" > "$tmp/config/hosts"
+  run "$name" "$want" "!queue $tmp/queue" "!probe " "!ran " "$@"
+  [ ! -e "$tmp/config/slots" ] && echo "ok   $name: no remote slots file" || { echo "FAIL $name: remote slots file written"; fails=$((fails + 1)); }
+}
+no_host "hosts missing: the Mac at once" 0 missing "no usable host" "queue mac" "local check_pr"
+no_host "hosts empty: the Mac at once" 0 "" "no usable host" "queue mac" "local check_pr"
+no_host "hosts blank lines only: the Mac at once" 0 "\n   \n\t\n" "no usable host" "queue mac" "local check_pr"
+no_host "hosts all commented out: the Mac at once" 0 "# spark2 3 yes\n  #spark1 3 no\n" "no usable host" "queue mac" "local check_pr"
+no_host "hosts with slots 0 only: the Mac at once" 0 "spark2 0 yes\nspark1 0 no\n" "no usable host" "queue mac" "local check_pr"
+HQRC_NO_LOCAL_FALLBACK=1 no_host "hosts all commented out and no local fallback: rc=75 at once" 75 "# spark2 3 yes\n" \
+  "no usable host" "local fallback refused" "!queue mac" "!local check_pr"
+printf 'spark2 0 yes\nspark1 1 no\n' > "$tmp/config/hosts"
+run "a host with slots 0 is never probed or used" 0 "queue $tmp/queue" "!probe spark2" "!ran spark2" "probe spark1" "ran spark1"
+printf 'spark2 1 yes\nspark1 1 no\n' > "$tmp/config/hosts"
+FAKE_CLEAR_HOSTS="$tmp/config/hosts" run "hosts commented out while waiting in the remote list: the dispatch falls back" 0 \
+  "queue $tmp/queue" "no usable host" "queue mac" "local check_pr" "!probe " "!ran " "!unbound"
+printf 'spark2 1 yes\nspark1 1 no\n' > "$tmp/config/hosts"
+run "control: hosts with slots go through the remote list" 0 "queue $tmp/queue" "probe spark2" "ran spark2" "!queue mac" "!no usable host"
 
 # A repository whose HEAD has .heavy-queue/remote-check.toml.
 other="$tmp/other"

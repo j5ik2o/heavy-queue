@@ -119,7 +119,7 @@ heavy-queue-quint-verify [--repo DIR] -- --invariant=safety --max-steps=10 specs
 - `heavy-queue-remote-check` に足したのは3つの環境変数だけ。`HQRC_COMMAND` と `HQRC_IMAGE_NAME` が HEAD の設定（`.heavy-queue/remote-check.toml`）の代わりになり、`HQRC_KIND` が Mac に戻るときの札を `heavy-queue run --kind apalache` にする。入っている heavy-queue に `--kind` が無ければ（切り替えの前）、今の決まりの `--exclusive` で並ぶ。
 - Mac に戻るのは、未コミットか未追跡の `.qnt` があるとき（ほかの未コミットのファイルでは戻らない。`HQRC_DIRTY_PATHSPEC='*.qnt'`）と、remote-check と同じく Spark が使えないとき（どの台も ssh に答えない・空きが足りない・枠が埋まっている・image が無い）、結果の行が届かずに終わったとき（ssh が切れた、空きが下限を割った、OOM、1時間の timeout）。OOM で戻すのは Mac のほうがメモリが多いため。timeout でも戻るので、1時間を超える verify は Mac でもう一度流れる。今の fraktor-rs の CI の上限（`full_timeout_sec` 180 秒など）より十分長いので、そのままにした。
 - 普通の札の中（`HEAVY_QUEUE_HELD`）から呼ぶと、Mac に戻ったときの `--kind apalache` を heavy-queue が断る（終了コード 2）。札の外から呼ぶ。
-- コンテナに渡すのはコミット済みのソースの bundle だけ。フォルダ・鍵・トークン・Docker のソケットは渡さない（remote-check の決まりのまま）。メモリは既定 8 GiB（`HQRC_MEMORY_GIB`）、CPU は 8（`HQRC_CPUS`）。
+- コンテナに渡すのはコミット済みのソースの bundle だけ。フォルダ・鍵・トークン・Docker のソケットは渡さない（remote-check の決まりのまま）。メモリは既定 4 GiB（`HQRC_MEMORY_GIB`）、Apalache のヒープはそれより 1 GiB 少ない `-Xmx3072m`（`HQRC_QUINT_HEAP_MIB`、`JVM_ARGS` で渡す）、CPU は 8（`HQRC_CPUS`）。
 - Mac で Apalache を2本流すと、どちらもサーバーのポート 8822 を取り合って落ちることがある（fraktory の docs/tooling.md）。`--kind apalache` の同時1本で、これも起きなくなる。コンテナはそれぞれ自分のネットワークを持つので、Spark では取り合わない。
 - 試験は `remote-check/tests/test_quint.sh`（偽の ssh・heavy-queue・quint）。
 

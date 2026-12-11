@@ -17,7 +17,12 @@
 # A run Spark ends without a result (ssh cut, memory floor, out of memory, the hour's timeout)
 # falls back to the Mac as remote-check does; a result from quint is final.
 # Nothing else (folders of the Mac or of Spark, keys, tokens, the Docker socket) reaches
-# the container. Memory and cores: HQRC_MEMORY_GIB (default 8 here) and HQRC_CPUS (8).
+# the container. Memory and cores: HQRC_MEMORY_GIB (default 4 here) and HQRC_CPUS (8).
+# Apalache's heap: HQRC_QUINT_HEAP_MIB (default 1 GiB under HQRC_MEMORY_GIB, so 3072), given as
+# JVM_ARGS=-Xmx<n>m, the variable apalache-mc reads (it adds -Xmx4096m when JVM_ARGS has none, and
+# JAVA_TOOL_OPTIONS loses to that). The GiB left over is for Z3, which is native, the JVM's own
+# memory and quint. A heap that does not leave it is refused, as is any value that is not a number.
+# The same heap is used on the Mac, so a result does not depend on where it ran.
 set -uo pipefail
 unset CDPATH
 # The Apalache of fraktor-rs's CI and of images/quint (APALACHE_VERSION there).
@@ -34,12 +39,19 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ $# -gt 0 ] || { echo "usage: heavy-queue-quint-verify [--repo DIR] -- <args of quint verify>" >&2; exit 2; }
+refuse() { echo "heavy-queue-quint-verify: refused: $1" >&2; exit 2; }
+mem_gib="${HQRC_MEMORY_GIB:-4}"
+[[ "$mem_gib" =~ ^[1-9][0-9]{0,3}$ ]] || refuse "HQRC_MEMORY_GIB='$mem_gib' is not a whole number of GiB"
+heap_mib="${HQRC_QUINT_HEAP_MIB:-$((mem_gib * 1024 - 1024))}"
+[[ "$heap_mib" =~ ^(0|[1-9][0-9]{0,6})$ ]] || refuse "HQRC_QUINT_HEAP_MIB='$heap_mib' is not a whole number of MiB"
+[ "$heap_mib" -ge 256 ] && [ $((heap_mib + 1024)) -le $((mem_gib * 1024)) ] \
+  || refuse "-Xmx${heap_mib}m under --memory ${mem_gib}g: the heap must be 256 MiB or more and leave 1 GiB of the container"
 repo="$(cd "${repo:-.}" && git rev-parse --show-toplevel)" || exit 2
 
 mkdir -p "$state_dir"
 t0=$SECONDS
 # Started in the background only to learn its pid: it logs its fallback as "pid=<pid> fallback".
-HQRC_MEMORY_GIB="${HQRC_MEMORY_GIB:-8}" HQRC_DIRTY_PATHSPEC='*.qnt' HQRC_COMMAND="quint verify --apalache-version=$APALACHE_VERSION \"\$@\"" HQRC_IMAGE_NAME=quint HQRC_KIND=apalache \
+HQRC_MEMORY_GIB="$mem_gib" HQRC_DIRTY_PATHSPEC='*.qnt' HQRC_COMMAND="JVM_ARGS=-Xmx${heap_mib}m quint verify --apalache-version=$APALACHE_VERSION \"\$@\"" HQRC_IMAGE_NAME=quint HQRC_KIND=apalache \
   "$self_dir/heavy-queue-remote-check" --repo "$repo" "$@" <&0 &
 entry=$!
 wait "$entry"
