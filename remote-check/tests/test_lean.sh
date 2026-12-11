@@ -35,6 +35,11 @@ if [ "$1 $2" = "env lean" ]; then
     std) echo "'a' depends on axioms: [propext, Classical.choice, Quot.sound]"; echo "'b' does not depend on any axioms" ;;
     sorry) echo "'a' depends on axioms: [propext, sorryAx]" ;;
     other) echo "'a' depends on axioms: [propext, Lean.ofReduceBool]" ;;
+    # Lean wraps a long list over lines, as #print axioms does for long names (fraktor-ng-rs's FsmTransition).
+    wrapped) printf "'a.long' depends on axioms: [propext,\n Classical.choice,\n Quot.sound]\n" ;;
+    wrapped-other) printf "'a.long' depends on axioms: [propext,\n Lean.ofReduceBool,\n Quot.sound]\n" ;;
+    wrapped-open) printf "'a.very.long.name'\n depends on axioms: [propext,\n Lean.ofReduceBool]\n" ;;
+    unterminated) printf "'a.long' depends on axioms: [propext,\n" ;;
     none) ;;
     fail) echo "Axioms.lean:1:0: error: unknown constant"; exit 1 ;;
   esac
@@ -47,6 +52,12 @@ case "${FAKE_LAKE:-ok}" in
   silent) ;;
   fail) echo "✖ [11/12] Building Proofs"; echo "error: Proofs.lean:3:2: unsolved goals"; echo "error: build failed"; exit 1 ;;
 esac
+EOF
+# FAKE_AWK=fail: the verdict's awk dies without a word (it cannot read the copy, say).
+cat > "$tmp/bin/awk" <<'EOF'
+#!/bin/bash
+if [ "${FAKE_AWK:-}" = fail ] && [[ "$*" == *"heavy-queue-lean-verify: lean "* ]]; then exit 2; fi
+exec /usr/bin/awk "$@"
 EOF
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
@@ -143,9 +154,14 @@ FAKE_LAKE=sorry run "Mac: a sorry with exit 0 is 70" 70 "declaration uses" "coun
 FAKE_LAKE=silent run "Mac: no success line from Lake is 70" 70 "counted as a failure"
 FAKE_LAKE=stderr run "Mac: Lake's lines on stderr are read too" 0 "ran on mac, exit 0"
 FAKE_LAKE=fail run "Mac: a failing build is its exit, the axioms do not run" 1 "lake build exit 1" "!lake env lean"
-FAKE_AXIOMS=sorry run "Mac: sorryAx in the axioms is 70" 70 "sorryAx"
-FAKE_AXIOMS=other run "Mac: an axiom past the three standard ones is 70" 70 "Lean.ofReduceBool"
+FAKE_AXIOMS=sorry run "Mac: sorryAx in the axioms is 70" 70 "Axioms.lean: sorryAx"
+FAKE_AXIOMS=other run "Mac: an axiom past the three standard ones is 70" 70 "the axiom Lean.ofReduceBool is not"
 FAKE_AXIOMS=none run "Mac: an axioms file that prints no axiom line is 70" 70 "counted as a failure"
+FAKE_AXIOMS=wrapped run "Mac: a list Lean wraps over lines, of the three standard axioms, passes" 0 "ran on mac, exit 0"
+FAKE_AXIOMS=wrapped-other run "Mac: an axiom past the three on a wrapped line is 70" 70 "the axiom Lean.ofReduceBool is not"
+FAKE_AXIOMS=wrapped-open run "Mac: a list that starts on the line after the name is read too" 70 "the axiom Lean.ofReduceBool is not"
+FAKE_AXIOMS=unterminated run "Mac: a list that never closes is 70" 70 "a list of axioms that does not close"
+FAKE_AWK=fail run "Mac: the verdict failing to run is not a pass (70)" 70 "the verdict could not be read" "counted as a failure"
 FAKE_AXIOMS=fail run "Mac: an axioms file that fails is its exit" 1 "axioms Axioms.lean exit 1"
 ARGS="--dir lean -- Proofs" run "Mac: no --axioms, the build alone is judged" 0 "ran on mac, exit 0" "!lake env lean"
 LEAN_NUM_THREADS=2 run "Mac: the caller's LEAN_NUM_THREADS is kept" 0 "THREADS=2"
