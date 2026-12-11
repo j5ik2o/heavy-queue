@@ -35,8 +35,23 @@ case "${FAKE_QUINT:-ok}" in
   ok-and-error) echo "[ok] No violation found (12ms)."; echo "[error] Runtime error (3ms)." ;;
   quoted-ok) echo "the spec says [ok] No violation found" ;;
   observed) echo "[observed] Observed reachedTwo, which stopped the run (40ms)." ;;
+  ok-then-violation) echo "[ok] No violation found (12ms)."; echo "[violation] Found an issue (34ms)." ;;
   orphan) sleep 60 2>/dev/null & echo "[ok] No violation found (12ms)." ;;
 esac
+EOF
+# FAKE_TEE=fail: the copy misses its last line (a disk that fills up), and tee exits 1.
+cat > "$tmp/bin/tee" <<'EOF'
+#!/bin/bash
+[ "${FAKE_TEE:-}" = fail ] || exec /usr/bin/tee "$@"
+: > "$1"; held=""; n=0
+while IFS= read -r line; do printf '%s\n' "$line"; [ $n = 0 ] || printf '%s\n' "$held" >> "$1"; held=$line; n=1; done
+exit 1
+EOF
+# FAKE_SED=fail: the wrapper's ANSI filter stops before its last line and fails.
+cat > "$tmp/bin/sed" <<'EOF'
+#!/bin/bash
+if [ "${FAKE_SED:-}" = fail ] && [[ "$*" == *$'\x1b'* ]]; then /usr/bin/sed '$d' "${*: -1}"; exit 1; fi
+exec /usr/bin/sed "$@"
 EOF
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
@@ -168,6 +183,8 @@ for a in --help --version "--out r.json" "--verbosity 0" --verbosity=0 --out=r.j
   ARGS="$a specs/m.qnt" run "$a hides the verdict: refused before any run" 2 "hides quint's verdict" "!queue " "!ran spark"
 done
 ARGS="--verbosity=1 specs/m.qnt" run "--verbosity=1 still prints the verdict and runs" 0 "ran spark2" "ran on spark, exit 0"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_TEE=fail FAKE_QUINT=ok-then-violation run "a copy that tee could not finish is no verdict" 70 "[violation] Found an issue" "no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_SED=fail FAKE_QUINT=ok-then-violation run "a verdict filter that fails is no verdict" 70 "[violation] Found an issue" "no verdict line"
 t_orphan=$SECONDS
 FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=orphan run "a child that outlives quint and holds its stdout (an Apalache left behind) does not hold the run" 0 "ran on mac, exit 0"
 if [ $((SECONDS - t_orphan)) -lt 20 ]; then echo "ok   ...and the run ends in $((SECONDS - t_orphan))s"; else echo "FAIL the run waited $((SECONDS - t_orphan))s for the child"; fails=$((fails + 1)); fi
