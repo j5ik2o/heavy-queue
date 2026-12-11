@@ -103,11 +103,15 @@ remote: $(cat "$tmp/remote")"
   if [ $ok = 1 ]; then echo "ok   $name"; else echo "FAIL $name (rc=$rc want $want)"; echo "$all" | sed 's/^/     /'; fails=$((fails + 1)); fi
 }
 
+for v in QUINT_VERSION APALACHE_VERSION; do
+  pin="$(sed -n "s/^$v=//p" "$here/heavy-queue-quint-verify")" arg="$(sed -n "s/^ARG $v=//p" "$here/images/quint/Dockerfile")"
+  if [ -n "$pin" ] && [ "$pin" = "$arg" ]; then echo "ok   $v $pin is the image's"; else echo "FAIL $v: '$pin' here, '$arg' in images/quint"; fails=$((fails + 1)); fi
+done
 quint_image="$("$here/image-ref.sh" quint)"
 run "verify runs on Spark in the quint image" 0 "ran spark2" "NoError" "queue $tmp/queue" \
   "$quint_image 4 6 --runner example.specs" "ran on spark, exit 0, wall " "!local quint" "!other check"
 remote="$(cat "$tmp/remote")"
-if [[ "$remote" == *" -- "*'\nJVM_ARGS=-Xmx3072m quint verify --apalache-version=0.62.4 "$@"'"' --invariant=safe specs/m.qnt "* ]]; then
+if [[ "$remote" == *" -- "*'\nJVM_ARGS=-Xmx3072m "$q" verify --apalache-version=0.62.4 "$@"'"' --invariant=safe specs/m.qnt "* ]]; then
   echo "ok   the command is quint verify with the caller's args, over the HEAD's setting"
 else echo "FAIL the command is quint verify with the caller's args"; echo "$remote" | tail -c 300; fails=$((fails + 1)); fi
 [[ "$remote" == *"spark-entry 1 yes 4 6 "* ]] && echo "ok   4 GiB for Apalache by default" || { echo "FAIL memory"; fails=$((fails + 1)); }
@@ -133,7 +137,7 @@ container() { # name: replays $tmp/remote, then checks --memory against -Xmx in 
   args="$(cat "$tmp/spark/docker.args")"
   mem="$(printf '%s\n' "$args" | awk 'p { print; exit } $0 == "--memory" { p = 1 }')"
   swap="$(printf '%s\n' "$args" | awk 'p { print; exit } $0 == "--memory-swap" { p = 1 }')"
-  xmx="$(printf '%s\n' "$args" | sed -n 's/^JVM_ARGS=-Xmx\([0-9][0-9]*\)m quint verify .*/\1/p')"
+  xmx="$(printf '%s\n' "$args" | sed -n 's/^JVM_ARGS=-Xmx\([0-9][0-9]*\)m .*verify .*/\1/p')"
   container_mem=${mem%g} container_xmx=$xmx
   if [[ "$mem" =~ ^[0-9]+g$ ]] && [ "$swap" = "$mem" ] && [[ "$xmx" =~ ^[0-9]+$ ]] && [ $((xmx + 1024)) -le $((${mem%g} * 1024)) ]; then
     echo "ok   $name: --memory $mem, -Xmx${xmx}m leaves 1 GiB or more under it"
@@ -183,6 +187,12 @@ for a in --help --version "--out r.json" "--verbosity 0" --verbosity=0 --out=r.j
   ARGS="$a specs/m.qnt" run "$a hides the verdict: refused before any run" 2 "hides quint's verdict" "!queue " "!ran spark"
 done
 ARGS="--verbosity=1 specs/m.qnt" run "--verbosity=1 still prints the verdict and runs" 0 "ran spark2" "ran on spark, exit 0"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy run "the run says which quint and version ran" 0 "heavy-queue-quint-verify: quint 0.35.0 (quint)" "!(quint), not the"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT_VERSION=0.32.0 run "a quint other than CI's says so" 0 "quint 0.32.0 (quint), not the 0.35.0 of CI" "ran on mac, exit 0"
+mkdir -p "$repo/node_modules/.bin" && cp "$tmp/bin/quint" "$repo/node_modules/.bin/quint"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT_NAME=repo run "the Mac runs the repository's node_modules/.bin/quint first" 0 \
+  "quint 0.35.0 (node_modules/.bin/quint)" "repo quint verify --apalache-version=0.62.4 --invariant=safe specs/m.qnt" "!local quint verify"
+rm -rf "$repo/node_modules"
 FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_TEE=fail FAKE_QUINT=ok-then-violation run "a copy that tee could not finish is no verdict" 70 "[violation] Found an issue" "no verdict line"
 FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_SED=fail FAKE_QUINT=ok-then-violation run "a verdict filter that fails is no verdict" 70 "[violation] Found an issue" "no verdict line"
 t_orphan=$SECONDS

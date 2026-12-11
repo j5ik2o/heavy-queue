@@ -32,9 +32,12 @@
 # its uncaughtException listener, which stops Apalache and lets node drain to exit 0 (quint
 # 0.32.0 and 0.35.0; fraktor-rs #1397). Such a run exits 70. --help, --version, --out and
 # --verbosity 0 print no verdict, so they are refused (exit 2) before anything runs.
+# The repository's node_modules/.bin/quint runs when there is one (fraktor-rs pins the quint
+# of its CI there, with its patches); the run says which quint and version ran.
 set -uo pipefail
 unset CDPATH
-# The Apalache of fraktor-rs's CI and of images/quint (APALACHE_VERSION there).
+# The quint and Apalache of fraktor-rs's CI and of images/quint (QUINT_VERSION and APALACHE_VERSION there).
+QUINT_VERSION=0.35.0
 APALACHE_VERSION=0.62.4
 self_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
 state_dir="${HQRC_STATE_DIR:-$HOME/.local/state/heavy-queue-remote-check}"
@@ -69,8 +72,10 @@ repo="$(cd "${repo:-.}" && git rev-parse --show-toplevel)" || exit 2
 # before its result leaves lines of its own ahead of the Mac's, so only lines after the last
 # mark count.
 marker="heavy-queue-quint-verify: quint "
-command="echo \"$marker\$(quint --version 2>/dev/null)\"
-JVM_ARGS=-Xmx${heap_mib}m quint verify --apalache-version=$APALACHE_VERSION \"\$@\""
+command="q=quint; [ -x node_modules/.bin/quint ] && q=node_modules/.bin/quint
+v=\"\$(\"\$q\" --version 2>/dev/null)\"
+echo \"$marker\$v (\$q)\$([ \"\$v\" = $QUINT_VERSION ] || echo \", not the $QUINT_VERSION of CI\")\"
+JVM_ARGS=-Xmx${heap_mib}m \"\$q\" verify --apalache-version=$APALACHE_VERSION \"\$@\""
 
 mkdir -p "$state_dir"
 work="$(mktemp -d "${TMPDIR:-/tmp}/heavy-queue-quint-verify.XXXXXX")" || exit 70
