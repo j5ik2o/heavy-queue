@@ -87,16 +87,19 @@ entry=$!
 wait "$entry"
 rc=$?
 # A child that outlives quint (an Apalache left behind by a killed quint) keeps the pipe
-# open, so the copy never sees its end: it has read what quint wrote within moments.
+# open, so the copy never sees its end: by then it has read what quint wrote, and is
+# stopped. A copy whose tee ended by itself with a failure (a full disk) is incomplete.
 for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$copier" 2>/dev/null || break; sleep 0.5; done
-kill "$copier" 2>/dev/null
-wait "$copier" 2>/dev/null
+copied=0
+if kill "$copier" 2>/dev/null; then wait "$copier" 2>/dev/null; else wait "$copier"; copied=$?; fi
 where=spark
 grep -q " pid=$entry fallback " "$state_dir/events.log" 2>/dev/null && where=mac
 if [ "$rc" = 0 ]; then
-  LC_ALL=C sed $'s/\x1b\\[[0-9;]*m//g' "$work/copy" \
-    | awk -v m="$marker" 'index($0, m) == 1 { n = 0; next } { l[++n] = $0 } END { for (i = 1; i <= n; i++) print l[i] }' > "$work/last-run"
-  if ! grep -Eq '^\[(ok|observed)\] ' "$work/last-run" || grep -Eq '^\[(violation|failure|error)\]' "$work/last-run"; then
+  if ! { [ "$copied" = 0 ] \
+    && LC_ALL=C sed $'s/\x1b\\[[0-9;]*m//g' "$work/copy" \
+      | awk -v m="$marker" 'index($0, m) == 1 { n = 0; next } { l[++n] = $0 } END { for (i = 1; i <= n; i++) print l[i] }' > "$work/last-run" \
+    && grep -Eq '^\[(ok|observed)\] ' "$work/last-run" \
+    && ! grep -Eq '^\[(violation|failure|error)\]' "$work/last-run"; }; then
     echo "heavy-queue-quint-verify: quint exited 0 with no verdict line of a pass ([ok] or [observed], and no [violation], [failure] or [error]); counted as a failure" >&2
     rc=70
   fi
