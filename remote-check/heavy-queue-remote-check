@@ -469,8 +469,9 @@ while :; do
   while read -r a h slots volume mem hcpus heap mode; do
     event "start repo=$repo head=${head:0:9} base=${base:0:9} host=$h mem=${a}GiB log=$log_file"
     t0=$SECONDS
-    # The host's own settings reach spark-entry.sh as variables, only when it has them, so a host
-    # of three columns gets the command line it always has.
+    # The host's settings reach spark-entry.sh as variables: dedicated only when the host says so
+    # (a check on a host of three columns gets the command line it always had), and a quint run's
+    # heap always (the host's, or the one heavy-queue-quint-verify resolved).
     host_env=""
     [ "$mode" = dedicated ] && host_env="HQRC_HOST_MODE=dedicated "
     [ "$heap" = - ] || host_env="${host_env}HQRC_QUINT_HEAP_MIB=$heap "

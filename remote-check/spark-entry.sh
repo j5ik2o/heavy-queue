@@ -102,7 +102,9 @@ if [ -z "$runner" ]; then
       # under rootless Docker the container's uid n (n >= 1) is the host's subordinate uid
       # <start> + n - 1, so the ACL names that one (uid 1001 there would leave the cache unwritable).
       runner_uid=1001
-      if docker info --format '{{range .SecurityOptions}}{{println .}}{{end}}' 2>/dev/null | grep -q '^name=rootless$'; then
+      # Read whole before matching: grep -q in a pipe can end before docker and fail under pipefail.
+      security="$(docker info --format '{{range .SecurityOptions}}{{println .}}{{end}}' 2>/dev/null)"
+      if [[ $'\n'"$security"$'\n' == *$'\n'name=rootless$'\n'* ]]; then
         sub_start="$(getsubids "$(id -un)" 2>/dev/null | awk 'NR == 1 { print $3 }')"
         [[ "$sub_start" =~ ^[0-9]+$ ]] || sub_start="$(awk -F: -v n="$(id -un)" -v u="$host_uid" '$1 == n || $1 == u { print $2; exit }' /etc/subuid 2>/dev/null)"
         if [[ "$sub_start" =~ ^[0-9]+$ ]]; then runner_uid=$((sub_start + 1000)); else say "rootless Docker without a subuid range for $(id -un); kache's cache stays in the container"; fi

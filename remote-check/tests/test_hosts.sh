@@ -71,7 +71,7 @@ remote: $(sed -n 's/^\(.*\) -- .*/\1/p' "$tmp/remote" | sed 's/bash -c .* spark-
 check_img="$("$here/image-ref.sh" fraktor-rs)" quint_img="$("$here/image-ref.sh" quint)"
 ai='ai 3 yes cpus=10 memory=12 quint_memory=12 quint_heap_mib=8192 mode=dedicated'
 
-# --- Backward compatibility: three columns keep the Spark defaults, byte for byte ---
+# --- Backward compatibility: three columns keep the Spark defaults (a check's command line byte for byte) ---
 hosts 'spark2 1 yes'
 run check "3 columns: check keeps 6 GiB, 8 cpus, the inference guard" 0 "ran spark2" \
   "remote: bash -c <entry> spark-entry 1 yes 6 6 8 3600 $check_img 4 6" "!HQRC_HOST_MODE" "!HQRC_QUINT_HEAP_MIB"
