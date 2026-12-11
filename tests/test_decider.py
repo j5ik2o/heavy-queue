@@ -557,10 +557,8 @@ class DeciderTest(unittest.TestCase):
         clock = lambda s: time.strftime("%H:%M:%S", time.localtime(s))  # noqa: E731
         self.assertIn(f"実行中: pid {os.getpid()} /marked（{clock(0)} に並び、{clock(began)} から実行）", self.status())
 
-    def test_install_and_rollback_switch_the_link_without_loading_an_agent(self) -> None:
+    def test_install_switches_the_link_without_loading_an_agent(self) -> None:
         lib, bin_dir, agents = (self.workspace / name for name in ("lib", "bin", "agents"))
-        lib.mkdir()
-        (lib / "check_pr_queue.py").write_text("# the Python copy\n")
         dirs = {"HEAVY_QUEUE_LIB": str(lib), "HEAVY_QUEUE_BIN": str(bin_dir), "HEAVY_QUEUE_AGENTS": str(agents)}
         subprocess.run(["bash", str(ROOT / "scripts/install.sh"), "--no-launchd"], env={**os.environ, **dirs},
                        check=True, capture_output=True, timeout=TIMEOUT)
@@ -580,11 +578,6 @@ class DeciderTest(unittest.TestCase):
         listing = subprocess.run([str(link), "status"], env=env, capture_output=True, text=True, timeout=TIMEOUT)
         self.assertEqual(listing.returncode, 0, listing.stderr)
         self.assertIn("heavy-queue の同時実行の上限: 1", listing.stdout)
-        subprocess.run(["bash", str(ROOT / "scripts/rollback.sh"), "--no-launchd"], env={**os.environ, **dirs},
-                       check=True, capture_output=True, timeout=TIMEOUT)
-        self.assertEqual(link.resolve(), (lib / "check_pr_queue.py").resolve())
-        self.assertFalse((agents / "local.heavy-queue.decider.plist").exists())
-        self.assertTrue((bin_dir / "heavy-queue-decider").exists())
 
 
 if __name__ == "__main__":

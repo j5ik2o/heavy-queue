@@ -202,7 +202,7 @@ M1a は答えが変わらない書き換えで、Python との食い違いも破
 - f46d01bee の入口から判定を消したもの。送る直前に #1504 のブランチの先頭 b40cccb24 で入口に入った2つの直し（origin の authority から認証情報を先に落とす、走っている札は名前を問わず持ち主の子で判定する）も、待つ側と判定役の status に入れた。規則と札のモジュールは b40cccb24 でも f46d01bee と同じ。`run`・`status`・`--exclusive`・`--priority`、`HEAVY_QUEUE_DIR`・`FRAKTOR_CHECK_PR_QUEUE_DIR`・`HEAVY_QUEUE_SLOTS`・`FRAKTOR_CHECK_PR_SLOTS`・`HEAVY_QUEUE_CONFIG`・`HEAVY_QUEUE_HELD`、札の名前と中身、入れ子の実行、シグナルの受け渡し、終了コードは今と同じ。
 - 札に `"ages": true` と `"decider": true` を書き、札の lock を持ったまま、判定役が印を作るのを待つ。自分では判定しない。
 - 2秒ごとに `.decider.lock` を確かめ、判定役がいなければその場の判定役を起こす（`heavy-queue-decider run --idle-exit 600`、列のディレクトリで、別のセッションで）。LaunchAgent が動いていればこれは起きない。起こせなければ一度だけ知らせ、待ち続ける。
-- 判定役の実行ファイルは、`HEAVY_QUEUE_DECIDER`、起動したリンクの隣（入れたときの `~/.local/bin`）、この Python ファイルの隣、`PATH` の順で探す（`test_install_and_rollback_switch_the_link_without_loading_an_agent` で、変数も `PATH` も無しに確かめた）。
+- 判定役の実行ファイルは、`HEAVY_QUEUE_DECIDER`、起動したリンクの隣（入れたときの `~/.local/bin`）、この Python ファイルの隣、`PATH` の順で探す（`test_install_switches_the_link_without_loading_an_agent` で、変数も `PATH` も無しに確かめた）。
 - すぐに始まった実行は何も出さない（今と同じ）。1秒待っても始まらなければ、今と同じ順番待ちの行を出す。
 - `status` は `heavy-queue-decider status` を呼ぶ。待つ側には判定の規則が無い。
 
@@ -239,7 +239,7 @@ M1a は答えが変わらない書き換えで、Python との食い違いも破
 - `test_a_restarted_decider_keeps_the_running_and_waiting_tickets`。判定役を SIGKILL すると、待つ側が新しい判定役を起こす。走っている札は印から読まれ、上限1の間は次の札が始まらない。終われば始まる。
 - `test_a_ticket_of_a_killed_owner_is_dropped_and_its_slot_reused`。走っている札の持ち主を SIGKILL すると、札と印が消え、次の札が始まる。
 - `test_new_runs_and_the_copies_waiting_at_cutover_all_finish_within_the_limit`。上限 2 で、新しい待つ側・f46d01bee・4e4f0ec2c の写しを 12 本並べる。全部が終わり、走っている数は上限を超えない。負の対照として、判定役を「判定せずに全部始める」に書き換えると、この試験は上限超え（4本）で落ちた（書き換えは戻した）。
-- `test_the_resident_decider_takes_over_from_an_on_demand_one_while_tickets_wait`、`test_a_second_resident_decider_exits_at_once`、`test_a_second_on_demand_decider_exits_at_once`、`test_a_new_ticket_ages_and_waits_for_the_decider`、`test_status_names_the_decider_and_the_tickets`、`test_install_and_rollback_switch_the_link_without_loading_an_agent`。
+- `test_the_resident_decider_takes_over_from_an_on_demand_one_while_tickets_wait`、`test_a_second_resident_decider_exits_at_once`、`test_a_second_on_demand_decider_exits_at_once`、`test_a_new_ticket_ages_and_waits_for_the_decider`、`test_status_names_the_decider_and_the_tickets`、`test_install_switches_the_link_without_loading_an_agent`。
 - 今の Python の試験から移したもの（札のファイルの扱い）：`test_positional_tickets_are_rewritten_in_place_under_their_owner_lock`、`test_the_mixed_copy_deadlock_of_1858_clears_once_positional_tickets_are_marked`、`test_a_marked_positional_ticket_keeps_the_limit_its_owner_waits_by`、`test_status_shows_when_a_running_ticket_began_apart_from_when_it_queued`。
 
 今の Python の試験のうち通らない 21 本の行き先。
@@ -249,7 +249,7 @@ M1a は答えが変わらない書き換えで、Python との食い違いも破
 | 規則（`may_start`・`next_index` を直接呼ぶ） | 年を取らない持ち主の札、1時間待った札、優先の札、独占の札、少なく頼んだ札、旧版の札、1530 の列、1つのリポジトリ、混ざった写し、古い持ち主の札を飛ばす、など 11 本 | Lean の証明と `parity/parity.py`（skip を含む）。混ざった写しと飛ばしは `test_decider.py` の実プロセスの試験 |
 | 札のファイル（`mark_positional`・`live_tickets`） | 位置の札の書き換え、1858 の行き詰まり、書き換えた札の上限、新しい札の ages | `test_decider.py` に移した |
 | ps（`elapsed_seconds`・`command_starts`・`with_running_owners`） | etime の読み方、待つ持ち主の助手、リポジトリを書く札は印だけで始まる、の 3 本 | `src/processes.rs` の試験に移した |
-| 入れ方 | 入れたリンクがモジュールを読む | `test_install_and_rollback_switch_the_link_without_loading_an_agent` |
+| 入れ方 | 入れたリンクがモジュールを読む | `test_install_switches_the_link_without_loading_an_agent` |
 | status の時刻 | 走り始めた時刻を並んだ時刻と分けて出す、持ち主の子から始まりの時刻を取る | 前者は `test_decider.py` に移した。後者は Rust の status に同じ処理（`command_starts`）を移したが、試験は移していない |
 
 Quint や Veil でのやりとりのモデルは書いていない（任意の項目）。やりとりはファイルと lock だけで、実プロセスの試験で、止まりの再現、再起動、持ち主の死を確かめた。
@@ -277,6 +277,8 @@ Quint や Veil でのやりとりのモデルは書いていない（任意の�
 列が空くのを待つ必要は無い。待っているプロセスは起動したときのコードのまま動き、判定役と同じ `.start.lock` の中で、同じ規則（f46d01bee）で自分を判定する。古い版の写しの札は、10 秒始まらなければ判定役が飛ばす。
 
 ### 元に戻す
+
+（追記）`scripts/rollback.sh` は、今は `check_pr_queue.py` に戻さない。`scripts/install.sh` が残した直前の判定役と待つ側の組（`~/.local/lib/heavy-queue/prev`）に戻し、LaunchAgent を読み込み直す。組が無ければ何も変えずに止まる。`--kind` の導入後に Python の写しへ戻すと、種類の札を断るか、同時に1本の制限が外れるため。詳しくは `docs/kind-tickets.md` の「戻し方」。以下は判定役を入れたときの手順の記録。
 
 1. `bash scripts/rollback.sh`。`~/.local/bin/heavy-queue` を `check_pr_queue.py` に戻し、LaunchAgent を `bootout` して plist を消す。
 2. 判定役の実行ファイルは残す。入れ替えの後に並んだ新しい待つ側は判定役を待っているので、待つ側が起こす判定役がそれらを捌き、列が空いて 10 分で終わる。`heavy-queue status` に新しい待つ側の札（判定役を待つ札）が無くなったら、`rm ~/.local/bin/heavy-queue-decider`。
