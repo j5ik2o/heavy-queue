@@ -190,6 +190,13 @@ runner() { HOME="$tmp/home-$1" CARGO_TARGET_DIR=/elsewhere bash "$here/runner.sh
 out="$(runner a 'echo "in $(basename "$PWD") at $(git rev-parse --short HEAD) a=$(cat a) LOCAL=$HQRC_LOCAL CTD=${CARGO_TARGET_DIR-unset} args=$*"')"
 if [[ "$out" == *"in repo at $(git -C "$repo" rev-parse --short HEAD) a=change LOCAL=1 CTD=unset args=--all"* && "$out" == *"heavy-queue-remote-check: exit 0" ]]; then
   echo "ok   runner.sh runs the command at HEAD"; else echo "FAIL runner.sh runs the command at HEAD"; echo "$out" | sed 's/^/     /'; fails=$((fails + 1)); fi
+out="$(runner c 'printf "%s\\n" "image lacks X" > "$HQRC_SETUP_REASON_FILE"; exit 90')"; rc=$?
+if [ $rc = 90 ] && [[ "$out" == *"heavy-queue-remote-check: setup image lacks X" ]] && [[ "$out" != *"heavy-queue-remote-check: exit"* ]]; then
+  echo "ok   runner.sh: a command that writes HQRC_SETUP_REASON_FILE never ran (setup, the Mac runs it)"
+else echo "FAIL runner.sh setup reason (rc=$rc)"; echo "$out" | sed 's/^/     /'; fails=$((fails + 1)); fi
+out="$(runner d 'exit 0')"; rc=$?
+if [ $rc = 0 ] && [[ "$out" == *"heavy-queue-remote-check: exit 0" ]]; then echo "ok   runner.sh: no setup reason, the exit line"
+else echo "FAIL runner.sh without setup reason (rc=$rc)"; fails=$((fails + 1)); fi
 out="$(runner b 'exit 3')"; rc=$?
 if [ $rc = 3 ] && [[ "$out" == *"heavy-queue-remote-check: exit 3" ]]; then
   echo "ok   runner.sh reports the command's exit"; else echo "FAIL runner.sh reports the command's exit (rc=$rc)"; echo "$out" | sed 's/^/     /'; fails=$((fails + 1)); fi

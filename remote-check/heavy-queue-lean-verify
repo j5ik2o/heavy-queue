@@ -1,0 +1,199 @@
+#!/bin/bash
+# heavy-queue-lean-verify: run `lake build` and the axiom audit of a Lean 4 project (one that
+# requires the Aeneas Lean backend) for the HEAD of a worktree, in a throwaway container on a
+# remote host, through heavy-queue-remote-check with the image "lean" (images/lean). When no host
+# can take it (no host, busy, low memory, ssh cut, uncommitted files in the Lean directory, an image
+# whose prebaked Lean is not the project's, ...), it runs on the Mac as `heavy-queue run --kind lean`,
+# so at most one Lean runs on the Mac at a time. The output is Lake's and Lean's; the last line says
+# where it ran (remote or mac), its exit code and its wall time.
+#
+# Usage (from a worktree, or with --repo):
+#   heavy-queue-lean-verify [--repo DIR] --dir <Lean dir> [--axioms <file>]... -- [args of lake build]
+#   e.g. heavy-queue-lean-verify --dir tools/lean --axioms RestartHistory/Axioms.lean -- RestartHistory
+#
+# <Lean dir> is the directory of lean-toolchain and lake-manifest.json, from the top of the
+# repository; each --axioms file (from <Lean dir>) runs as `lake env lean <file>` after the build,
+# in the same run, as the build's .olean files are only there. Only commits are sent: an uncommitted
+# or untracked file under <Lean dir> sends the run to the Mac, on the worktree as is.
+# Call it outside a heavy-queue ticket: inside a plain one, heavy-queue refuses the Mac's
+# `--kind lean` (exit 2), and inside a lean one it would hold the Mac's one Lean while it waits.
+# Memory and cores: HQRC_MEMORY_GIB (default 8 here; a host's lean_memory= in hosts wins) and
+# HQRC_CPUS (8; a host's cpus=). Lake's jobs: LEAN_NUM_THREADS, the Mac's own (default 4) on the
+# Mac, and HQRC_JOBS (4) in the container, which sees every core of the host.
+#
+# In the container (the image sets HQRC_LEAN_PREBAKED), the command first links the image's Aeneas
+# release and packages into <Lean dir> where lake-manifest.json says (the aeneas package's dir, and
+# packagesDir), and writes a ticket `"kind": "lean"` with its .started marker as HEAVY_QUEUE_HELD:
+# the remote slot is this run's lean ticket, which is what the projects' heavyQueueGuard asks for.
+# A project whose lean-toolchain or package revisions are not the image's never runs there: that is
+# a setup reason, and the Mac runs it. CI is unset for Lake, as the Aeneas backend rebuilds itself
+# (precompileModules) under CI.
+#
+# A pass is exit 0 with, after the line where the run that ended started: the command's line
+# "lake build exit 0", Lake's "Build completed successfully" line, no "declaration uses `sorry`"
+# (a sorry is a warning, and lake exits 0), and for each --axioms file its "exit 0" line and at least
+# one "depends on axioms" or "does not depend on any axioms" line, with only propext,
+# Classical.choice and Quot.sound, and no sorryAx (the file's output is read joined, as Lean wraps a
+# long list over lines; a list that does not close fails). Any other exit 0 is a failure: exit 70.
+# --help, --version, -q, --quiet and --no-build hide what tells a pass, so they are refused (exit 2).
+set -uo pipefail
+unset CDPATH
+self_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
+state_dir="${HQRC_STATE_DIR:-$HOME/.local/state/heavy-queue-remote-check}"
+usage="usage: heavy-queue-lean-verify [--repo DIR] --dir <Lean dir> [--axioms <file>]... -- [args of lake build]"
+
+refuse() { echo "heavy-queue-lean-verify: refused: $1" >&2; exit 2; }
+repo="" dir="" axioms=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo) repo=${2-}; shift 2 || refuse "$usage" ;;
+    --dir) dir=${2-}; shift 2 || refuse "$usage" ;;
+    --axioms) axioms+=("${2-}"); shift 2 || refuse "$usage" ;;
+    --) shift; break ;;
+    *) refuse "$usage" ;;
+  esac
+done
+[ -n "$dir" ] || refuse "--dir is required; $usage"
+mem_gib="${HQRC_MEMORY_GIB:-8}"
+[[ "$mem_gib" =~ ^[1-9][0-9]{0,3}$ ]] || refuse "HQRC_MEMORY_GIB='$mem_gib' is not a whole number of GiB"
+for a in "$@"; do
+  case "$a" in -h|--help|--version|-q|--quiet|--no-build) refuse "$a hides what tells a pass (Lake's success line and warnings)" ;; esac
+done
+repo="$(cd "${repo:-.}" && git rev-parse --show-toplevel)" || exit 2
+dir=${dir%/}
+for f in lean-toolchain lake-manifest.json "${axioms[@]+"${axioms[@]}"}"; do
+  git -C "$repo" cat-file -e "HEAD:$dir/$f" 2>/dev/null || refuse "$dir/$f is not in HEAD"
+done
+
+# The command's first line on stdout marks where a run starts. A remote run cut off before its
+# result leaves lines of its own ahead of the Mac's, so only lines after the last mark count.
+marker="heavy-queue-lean-verify: lean "
+IFS= read -r -d '' body <<'BODY' || true
+exec 2>&1
+cd "$dir" || exit 2
+if [ -n "${HQRC_LEAN_PREBAKED:-}" ]; then
+  why_file=$HOME/.heavy-queue-lean-prebaked
+  if ! python3 - "$HQRC_LEAN_PREBAKED" "${LEAN_TOOLCHAIN_PREBAKED:-}" > "$why_file" <<'PY'
+import json, os, sys
+prebaked, toolchain = sys.argv[1], sys.argv[2]
+def no(why):
+    print(why)
+    sys.exit(1)
+have = open("lean-toolchain").read().strip()
+if have != toolchain:
+    no(f"lean-toolchain {have}, the image has {toolchain}")
+manifest = json.load(open("lake-manifest.json"))
+baked = {p["name"]: p.get("rev") for p in json.load(open(prebaked + "/project/lake-manifest.json"))["packages"] if p["type"] == "git"}
+links = {manifest.get("packagesDir") or ".lake/packages": prebaked + "/project/.lake/packages"}
+for p in manifest["packages"]:
+    if p["type"] == "git" and baked.get(p["name"]) != p.get("rev"):
+        no(f"{p['name']} {p.get('rev')}, the image has {baked.get(p['name'])}")
+    if p["type"] == "path" and p["name"] == "aeneas":
+        d = p["dir"].rstrip("/")
+        if d.endswith("/backends/lean"):
+            links[d[: -len("/backends/lean")]] = prebaked + "/aeneas"
+        else:
+            links[d] = prebaked + "/aeneas/backends/lean"
+for link, target in links.items():
+    if not os.path.lexists(link):
+        os.makedirs(os.path.dirname(link) or ".", exist_ok=True)
+        os.symlink(target, link)
+PY
+  then
+    why="$(head -n 1 "$why_file")"
+    echo "heavy-queue-lean-verify: the image cannot build this project: $why"
+    if [ -n "${HQRC_SETUP_REASON_FILE:-}" ]; then printf 'lean-prebaked %s\n' "$why" > "$HQRC_SETUP_REASON_FILE"; fi
+    exit 90
+  fi
+  ticket=$HOME/.heavy-queue-lean-ticket
+  printf '{"kind": "lean", "holder": "heavy-queue-remote-check slot (heavy-queue-lean-verify)"}\n' > "$ticket" && : > "$ticket.started" || exit 70
+  export HEAVY_QUEUE_HELD=$ticket
+fi
+export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-${HQRC_JOBS:-4}}"
+echo "heavy-queue-lean-verify: lean $(lean --version 2>&1 | head -n 1) in $dir, LEAN_NUM_THREADS=$LEAN_NUM_THREADS"
+env -u CI lake build "$@"
+rc=$?
+echo "heavy-queue-lean-verify: lake build exit $rc"
+[ "$rc" = 0 ] || exit "$rc"
+for ax in "${axioms[@]+"${axioms[@]}"}"; do
+  echo "heavy-queue-lean-verify: axioms $ax"
+  env -u CI lake env lean "$ax"
+  rc=$?
+  echo "heavy-queue-lean-verify: axioms $ax exit $rc"
+  [ "$rc" = 0 ] || exit "$rc"
+done
+peak="$(cat /sys/fs/cgroup/memory.peak 2>/dev/null)" && echo "heavy-queue-lean-verify: memory.peak $((peak / 1048576)) MiB"
+exit 0
+BODY
+command="dir=$(printf '%q' "$dir"); axioms=()"
+for a in "${axioms[@]+"${axioms[@]}"}"; do command="$command; axioms+=($(printf '%q' "$a"))"; done
+command="$command
+$body"
+
+mkdir -p "$state_dir"
+work="$(mktemp -d "${TMPDIR:-/tmp}/heavy-queue-lean-verify.XXXXXX")" || exit 70
+trap 'rm -rf "$work"' EXIT
+mkfifo "$work/stdout" || exit 70
+# The output goes on to ours as it comes, and into a copy read for the verdict.
+tee "$work/copy" < "$work/stdout" &
+copier=$!
+t0=$SECONDS
+# Started in the background only to learn its pid: it logs its fallback as "pid=<pid> fallback".
+HQRC_PROFILE=lean HQRC_MEMORY_GIB="$mem_gib" HQRC_DIRTY_PATHSPEC="$dir" HQRC_COMMAND="$command" HQRC_IMAGE_NAME=lean HQRC_KIND=lean \
+  "$self_dir/heavy-queue-remote-check" --repo "$repo" "$@" <&0 > "$work/stdout" &
+entry=$!
+wait "$entry"
+rc=$?
+# A child that outlives the run keeps the pipe open, so the copy never sees its end: by then it
+# has read what the run wrote, and is stopped. A copy whose tee failed by itself is incomplete.
+for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$copier" 2>/dev/null || break; sleep 0.5; done
+copied=0
+if kill "$copier" 2>/dev/null; then wait "$copier" 2>/dev/null; else wait "$copier"; copied=$?; fi
+where=remote
+grep -q " pid=$entry fallback " "$state_dir/events.log" 2>/dev/null && where=mac
+if [ "$rc" = 0 ]; then
+  verdict="the copy of the output is incomplete"
+  # Prints "pass" only when every check holds; anything else (a reason, or nothing when awk itself
+  # fails) is not a pass. An axioms section is read joined into one line, as Lean wraps a long list.
+  [ "$copied" = 0 ] && verdict="$(awk -v m="$marker" -v axioms="${axioms[*]+"${axioms[*]}"}" '
+    index($0, m) == 1 { n = 0; next }
+    { l[++n] = $0 }
+    END {
+      std["propext"] = std["Classical.choice"] = std["Quot.sound"] = 1
+      if (n == 0) { print "no output of a run"; exit }
+      for (i = 1; i <= n; i++) {
+        if (l[i] == "heavy-queue-lean-verify: lake build exit 0") built = 1
+        if (l[i] ~ /^Build completed successfully/) success = 1
+        if (l[i] ~ /declaration uses .sorry./) { print "a declaration uses sorry: " l[i]; exit }
+      }
+      if (!built) { print "no \"lake build exit 0\" line"; exit }
+      if (!success) { print "no \"Build completed successfully\" line from Lake"; exit }
+      na = split(axioms, ax, " ")
+      for (a = 1; a <= na; a++) {
+        start = "heavy-queue-lean-verify: axioms " ax[a]; end = start " exit 0"; inside = 0; closed = 0; text = ""
+        for (i = 1; i <= n; i++) {
+          if (l[i] == start) { inside = 1; continue }
+          if (l[i] == end) { closed = 1; inside = 0; continue }
+          if (inside) text = text " " l[i]
+        }
+        if (!closed) { print ax[a] ": no \"exit 0\" line"; exit }
+        if (text ~ /sorryAx/) { print ax[a] ": sorryAx"; exit }
+        seen = (text ~ /does not depend on any axioms/)
+        while (match(text, /depends on axioms: \[[^]]*\]/)) {
+          seen = 1
+          nk = split(substr(text, RSTART + 20, RLENGTH - 21), k, /[ ,]+/)
+          for (j = 1; j <= nk; j++) if (k[j] != "" && !(k[j] in std)) { print ax[a] ": the axiom " k[j] " is not propext, Classical.choice or Quot.sound"; exit }
+          text = substr(text, RSTART + RLENGTH)
+        }
+        if (text ~ /depends on axioms: \[/) { print ax[a] ": a list of axioms that does not close"; exit }
+        if (!seen) { print ax[a] ": no \"depends on axioms\" line"; exit }
+      }
+      print "pass"
+    }' "$work/copy")"
+  if [ "$verdict" != pass ]; then
+    echo "heavy-queue-lean-verify: exit 0 is not a pass (${verdict:-the verdict could not be read}); counted as a failure" >&2
+    rc=70
+  fi
+fi
+echo "heavy-queue-lean-verify: ran on $where, exit $rc, wall $((SECONDS - t0))s" >&2
+exit "$rc"

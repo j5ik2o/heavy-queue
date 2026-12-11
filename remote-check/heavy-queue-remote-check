@@ -43,6 +43,7 @@
 #   quint_memory=<GiB>  --memory of a quint verify (heavy-queue-quint-verify's HQRC_MEMORY_GIB)
 #   quint_heap_mib=<n>  Apalache's -Xmx there; needs quint_memory, and must leave 1 GiB of it
 #                       (default: quint_memory less 1 GiB)
+#   lean_memory=<GiB>   --memory of a Lean run (heavy-queue-lean-verify's HQRC_MEMORY_GIB)
 #   mode=spark|dedicated  spark (default) needs the inference container running on the host;
 #                       dedicated is a host that has none, and keeps the free memory floor
 # A hosts file with an option that is not understood refuses every run (exit 2), before any list.
@@ -52,8 +53,8 @@
 # shared list, whose decider starts the repository with the fewest running first.
 # HQRC_COMMAND and HQRC_IMAGE_NAME stand in for the HEAD's setting, HQRC_DIRTY_PATHSPEC limits
 # the uncommitted files that send a run to the Mac to those it matches, and HQRC_KIND puts
-# the Mac fallback in `heavy-queue run --kind <kind>` (heavy-queue-quint-verify sets
-# all three; a priority is not passed with a kind, as heavy-queue refuses the two together).
+# the Mac fallback in `heavy-queue run --kind <kind>` (heavy-queue-quint-verify and
+# heavy-queue-lean-verify set all three; a priority is not passed with a kind, as heavy-queue refuses the two together).
 # Log of decisions: ~/.local/state/heavy-queue-remote-check/events.log
 # Output of each run: ~/.cache/fraktor-rs/check-pr-logs/<time>-<worktree>-remote-<pid>.log
 set -uo pipefail
@@ -162,7 +163,8 @@ local_free_gib() { # <path>
 }
 
 # The kind of run picks the memory a host gives: heavy-queue-quint-verify sets HQRC_PROFILE=quint
-# and the heap it resolved for hosts without options of their own, HQRC_QUINT_HEAP_MIB.
+# and the heap it resolved for hosts without options of their own, HQRC_QUINT_HEAP_MIB;
+# heavy-queue-lean-verify sets HQRC_PROFILE=lean.
 profile="${HQRC_PROFILE:-check}"
 quint_heap_mib=""
 [ "$profile" = quint ] && quint_heap_mib="${HQRC_QUINT_HEAP_MIB:-}"
@@ -186,11 +188,11 @@ hosts() {
         if (eq < 2) bad("option " $i " is not key=value")
         k = substr($i, 1, eq - 1); v = substr($i, eq + 1)
         if (k in opt) bad(k " appears twice")
-        if (k == "cpus" || k == "memory" || k == "quint_memory" || k == "quint_heap_mib") {
+        if (k == "cpus" || k == "memory" || k == "quint_memory" || k == "quint_heap_mib" || k == "lean_memory") {
           if (!whole(v)) bad(k "=" v " is not a whole number of 1 or more")
         } else if (k == "mode") {
           if (v != "spark" && v != "dedicated") bad("mode=" v " is not spark or dedicated")
-        } else bad("unknown option " k " (cpus, memory, quint_memory, quint_heap_mib, mode)")
+        } else bad("unknown option " k " (cpus, memory, quint_memory, quint_heap_mib, lean_memory, mode)")
         opt[k] = v
       }
       if ("quint_heap_mib" in opt && !("quint_memory" in opt)) bad("quint_heap_mib needs quint_memory on the same line")
@@ -204,6 +206,9 @@ hosts() {
       if (profile == "quint") {
         mem = ("quint_memory" in opt) ? opt["quint_memory"] : def_mem
         if (heap == "-") heap = def_heap
+      } else if (profile == "lean") {
+        mem = ("lean_memory" in opt) ? opt["lean_memory"] : def_mem
+        heap = "-"
       } else {
         mem = ("memory" in opt) ? opt["memory"] : def_mem
         heap = "-"
@@ -306,9 +311,9 @@ else
 fi
 
 case "$profile" in
-  check) ;;
+  check|lean) ;;
   quint) [[ "$quint_heap_mib" =~ ^[1-9][0-9]{0,6}$ ]] || { event "refused repo=$repo reason=HQRC_PROFILE=quint needs HQRC_QUINT_HEAP_MIB, not '$quint_heap_mib'"; exit 2; } ;;
-  *) event "refused repo=$repo reason=HQRC_PROFILE='$profile' is not check or quint"; exit 2 ;;
+  *) event "refused repo=$repo reason=HQRC_PROFILE='$profile' is not check, quint or lean"; exit 2 ;;
 esac
 # The hosts file is read whole here, before any list, and again by the dispatch step, which runs
 # this script anew (the file can change while the run waits): an option that is not understood

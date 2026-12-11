@@ -89,6 +89,9 @@ FAKE_MEM_ai=17 run check "options: the host's memory is what the free memory is 
 hosts 'ai 3 yes quint_memory=12'
 run quint "quint_memory alone: the heap leaves 1 GiB (11264)" 0 "HQRC_QUINT_HEAP_MIB=11264 bash -c <entry> spark-entry 3 yes 12 6 8 " "!HQRC_HOST_MODE"
 run check "quint_memory alone does not change a check's memory" 0 "spark-entry 3 yes 6 6 8 3600 $check_img"
+hosts 'ai 3 yes lean_memory=12'
+run check "lean_memory does not change a check's memory" 0 "spark-entry 3 yes 6 6 8 3600 $check_img"
+run quint "lean_memory does not change a quint run's memory or heap" 0 "HQRC_QUINT_HEAP_MIB=3072 bash -c <entry> spark-entry 3 yes 4 6 8 "
 hosts 'ai 3 yes quint_memory=12 quint_heap_mib=11264'
 run quint "a heap that leaves exactly 1 GiB is taken" 0 "HQRC_QUINT_HEAP_MIB=11264 bash -c <entry> spark-entry 3 yes 12 6 "
 hosts 'ai 3 yes mode=spark cpus=10   # a trailing comment'
@@ -102,7 +105,8 @@ run check "a line with slots 0 and options is not used" 0 "ran ai" "!probe spark
 # --- Fail closed: an option that is not understood refuses the run before any list or ssh ---
 for bad in 'cpus=0' 'cpus=x' 'cpus=1.5' 'memory=12g' 'memory=0' 'quint_memory=-1' 'quint_heap_mib=abc' 'mode=shared' 'mode=' \
     'foo=1' 'cpus' '=10' 'cpus=10 cpus=8' 'quint_heap_mib=8192' 'quint_memory=8 quint_heap_mib=8192' \
-    'quint_memory=12 quint_heap_mib=11265' 'quint_memory=4 quint_heap_mib=255' 'quint_memory=12 quint_heap_mib=0'; do
+    'quint_memory=12 quint_heap_mib=11265' 'quint_memory=4 quint_heap_mib=255' 'quint_memory=12 quint_heap_mib=0' \
+    'lean_memory=0' 'lean_memory=8g' 'lean_memory=x'; do
   hosts "ai 3 yes $bad"
   run check "refused, check: $bad" 2 "heavy-queue-remote-check: refused" "hosts" "!queue " "!probe " "!ran " "!local check_pr"
   run quint "refused, quint: $bad" 2 "refused" "!queue " "!probe " "!ran ai" "!local quint"
