@@ -123,6 +123,17 @@ heavy-queue-quint-verify [--repo DIR] -- --invariant=safety --max-steps=10 specs
 - Mac で Apalache を2本流すと、どちらもサーバーのポート 8822 を取り合って落ちることがある（fraktory の docs/tooling.md）。`--kind apalache` の同時1本で、これも起きなくなる。コンテナはそれぞれ自分のネットワークを持つので、Spark では取り合わない。
 - 試験は `remote-check/tests/test_quint.sh`（偽の ssh・heavy-queue・quint）。
 
+## Lean を AMD 機で流す入口
+
+`remote-check/heavy-queue-lean-verify`（`remote-check/install.sh` が `~/.local/bin` に入れる）。`heavy-queue-quint-verify` と同じ作りで、image `lean`（`remote-check/images/lean/Dockerfile`）で `lake build` と `--axioms` のファイルの `lake env lean` を流す。Mac に戻るときは `heavy-queue run --kind lean` の札で流すので、Mac の Lean は同時1本のまま。合格の決め方、番人の札、image と合わないときの扱いは `remote-check/README.md` の「Lean の lake build と公理の監査」。
+
+```
+heavy-queue-lean-verify --dir tools/lean --axioms RestartHistory/Axioms.lean -- RestartHistory
+```
+
+- `heavy-queue-remote-check` に足したのは、`HQRC_PROFILE=lean`（`hosts` の `lean_memory=` を読む）と、`runner.sh` の `HQRC_SETUP_REASON_FILE`（コマンドが「この image では流せない」と書けば、結果ではなく準備の失敗として Mac に戻る）の2つ。
+- `j5ik2o-desktop-ai` での実測（fraktor-ng-rs `217c7a36` の全 34 対象と 22 の公理のファイル）：全体 82 秒（clone と準備 7 秒）、`memory.peak` 1772 MiB、`LEAN_NUM_THREADS=4`。
+
 ## 呼び出し側の変更
 
 この PR は fraktor-rs・fraktory を触らない。issue の下書きは `docs/kind-tickets-callers.md`。

@@ -71,6 +71,7 @@ bash remote-check/tests/test_entry.sh                # Mac 側の判断の試験
 bash remote-check/tests/test_hosts.sh                # hosts の台ごとの設定・dedicated・rootless の ACL の試験（偽の ssh と docker）
 bash remote-check/tests/test_kache.sh                # kache 分離キャッシュ・他リポ非干渉・キルスイッチの試験
 bash remote-check/tests/test_image.sh                # image.sh の試験（偽の ssh と docker）
+bash remote-check/tests/test_lean.sh                 # heavy-queue-lean-verify の試験（偽の ssh・heavy-queue・lake）
 bash remote-check/tests/test_fair.sh                 # 列の上限と公平の試験（本物の heavy-queue と判定役、偽の ssh）
 ```
 
@@ -90,6 +91,9 @@ bash remote-check/tests/test_fair.sh                 # 列の上限と公平の�
 | `memory` | 1 以上の整数（GiB） | check のコンテナの `--memory`（`HQRC_MEMORY_GIB`、既定 6） |
 | `quint_memory` | 1 以上の整数（GiB） | quint verify のコンテナの `--memory`（`heavy-queue-quint-verify` の `HQRC_MEMORY_GIB`、既定 4） |
 | `quint_heap_mib` | 1 以上の整数（MiB） | その台での Apalache の `-Xmx`。`quint_memory` と同じ行に書く（`quint_memory` だけなら、それより 1 GiB 少ないヒープ） |
+| `lean_memory` | 1 以上の整数（GiB） | Lean（`heavy-queue-lean-verify`）のコンテナの `--memory`（`heavy-queue-lean-verify` の `HQRC_MEMORY_GIB`、既定 8） |
+
+`lean_memory` を知らない版（この入口より前）は、それを書いた `hosts` ですべての実行を断る（終了コード 2）。`lean_memory` を書くのは `install.sh` で入れ替えた後にし、`rollback.sh` で前の版に戻すときは先に消す。
 | `mode` | `spark` か `dedicated` | `dedicated` は推論のコンテナの無い専用機。`rc=78` の見張りをしない。空きメモリの下限（入るときと走っている間）はそのまま効く（既定 `spark`） |
 
 - 台の値は、その台について環境変数の既定より優先する。空きメモリの確認（`MemAvailable` ≥ その台のコンテナの上限 + `HQRC_FLOOR_GIB`）も、その台の値で行う。
@@ -177,3 +181,23 @@ ideo-plus/fraktory 1
 ```sh
 bash remote-check/tests/test_quint.sh   # 偽の ssh・heavy-queue・quint での試験
 ```
+
+## Lean の lake build と公理の監査（`heavy-queue-lean-verify`）
+
+`heavy-queue-lean-verify [--repo DIR] --dir <Lean のディレクトリ> [--axioms <ファイル>]... -- [lake build の引数]` は、上の流れをそのまま使い、image `lean`（`images/lean/Dockerfile`）で `lake build <引数>` と、`--axioms` のファイルごとの `lake env lean <ファイル>` を1回のコンテナで続けて流す（使い捨てのコンテナなので、別の回に分けると build の成果が無い）。Mac に戻るときは `heavy-queue run --kind lean` の札で流す（入っている heavy-queue に `--kind` が無ければ `--exclusive`）。HEAD の設定（`.heavy-queue/remote-check.toml`）は使わない。最後の行に流した場所（`remote` か `mac`）・終了コード・時間を出す。
+
+```sh
+# fraktor-ng-rs の tools/lean（check_pr.sh の Lean の段と同じ中身）
+heavy-queue-lean-verify --dir tools/lean --axioms RestartHistory/Axioms.lean -- RestartHistory
+```
+
+- **image**：Lean v4.36.0（elan v4.5.0）、fraktor-ng-rs の CI と同じ Aeneas の release（`nightly-2026.12.04-bdd300b`。amd64 は fraktor-rs の mirror、arm64 は upstream、どちらも SHA-256 で照合）と、その Lean backend のビルド済み（`lean-build`）、backend の lake manifest の依存（Mathlib `fc4f59e` ほか）と Mathlib の cache を、build のときに `/opt/lean-prebaked` に入れる。流すときは何も取りに行かない。build のときに試しの証明を流し、Lake の成功の行、`sorry` の警告（Lean 4.36 では ``declaration uses `sorry` ``）、偽の定理の失敗、`#print axioms` の行が、下の判定が読む形であることを確かめる。amd64 で約 16 GB。arm64 の分岐は CI と同じ URL と SHA を書いたが、Spark では build していない。
+- **リンク**：コンテナの中（image が `HQRC_LEAN_PREBAKED` を立てる）では、作業ツリーの `lake-manifest.json` が言う場所に、image の Aeneas と依存をリンクしてから流す。`aeneas` の `dir` が `.../backends/lean` なら release の根（fraktor-ng-rs・worksteal の `.aeneas`）、そうでなければ backend そのもの（heavy-queue の `vendor/aeneas`）。依存は `packagesDir`（無ければ `.lake/packages`）。すでにあるものは触らない。Mac ではリンクしない。
+- **image と合わないとき**：`lean-toolchain` か、manifest の git の依存の rev が image と違うと、Lean を流さずに準備の失敗（`heavy-queue-remote-check: setup lean-prebaked <理由>`）として Mac に戻る。コマンドがそれを伝える口は `runner.sh` の `HQRC_SETUP_REASON_FILE`（書けば `exit` の行の代わりに `setup` の行になる）。版を上げるときは `images/lean/Dockerfile` の ARG を上げる。
+- **番人**：fraktor-ng-rs と worksteal の `lakefile.lean`（`heavyQueueGuard`）と `HeavyQueueGuard.lean` は、`"kind": "lean"` の札（`.started` つき）か `GITHUB_ACTIONS=true` でないと Lean を止める。コンテナの中では、remote-check の枠（台ごとの `flock`）をこの回の lean の札とみなし、`$HOME/.heavy-queue-lean-ticket` に `"kind": "lean"` の札と `.started` を書いて `HEAVY_QUEUE_HELD` にする。`GITHUB_ACTIONS` は立てない。Mac では heavy-queue の本物の札で流す。
+- **合格**：終了コード 0 で、最後に流した回（`heavy-queue-lean-verify: lean ` で始まる行より後）に、`heavy-queue-lean-verify: lake build exit 0`、Lake の `Build completed successfully` の行があり、``declaration uses `sorry` `` が無く、`--axioms` のファイルごとに `exit 0` の行と `depends on axioms` か `does not depend on any axioms` の行が1つ以上あり、公理が `propext`・`Classical.choice`・`Quot.sound` だけで `sorryAx` が無いときだけ。`sorry` は警告で lake は 0 で終わるので、それ以外の 0 は終了コード 70 にする。判定の行を消す `-h`・`--help`・`--version`・`-q`・`--quiet`・`--no-build` は流す前に断る（終了コード 2）。`--dir` が無い、`--dir` の `lean-toolchain`・`lake-manifest.json` や `--axioms` のファイルが HEAD に無いときも 2。
+- **Mac に戻るとき**：`--dir` の下に未コミットか未追跡のファイルがあるとき（ほかの場所の未コミットのファイルでは戻らない）と、remote-check と同じく台が使えないとき・結果の行が届かずに終わったとき。リポジトリが public でないとき（コンテナは匿名で clone する）も clone の失敗で戻る。heavy-queue 自身（private）の `lean/` はこの形になる。
+- **メモリと並列**：既定 8 GiB（`HQRC_MEMORY_GIB`、`hosts` の `lean_memory=` が優先）、CPU は `cpus=`（既定 8）。枠は check・quint と同じ台ごとの枠を分け合う（`j5ik2o-desktop-ai` は 4 枠で、1 本 12 GiB までなら 4 本で 48 GiB）。コンテナは `--cpus` の割り当てでも台の全コアを見るので、Lake の並列（`LEAN_NUM_THREADS`）は `HQRC_JOBS`（既定 4）で決める。Mac では Mac の `LEAN_NUM_THREADS`（無ければ 4）。`CI` は外して流す（Aeneas の backend が `CI` のもとで作り直しに入るため）。最後に cgroup の `memory.peak` を出す。
+- **呼び方**：heavy-queue の札の外から呼ぶ。普通の札の中からでは Mac に戻ったときの `--kind lean` を heavy-queue が断り（終了コード 2）、lean の札の中から呼ぶと、待っている間も Mac の Lean の1枠を持ったままになる。
+- **しないこと**：Charon・Aeneas による Rust からの訳し直し。image に `charon`・`aeneas` の実行ファイルはあるが、Charon が要る nightly の Rust（release の `rust-toolchain`、`nightly-2026-11-25` と `rustc-dev`・`rust-src`・`llvm-tools`）は入れていない。fraktor-ng-rs の実測で、訳し直しは対象ごとに数秒、時間の大半は `lake build` なので、訳し直しは今のまま Mac の `--kind lean` で流す。
+

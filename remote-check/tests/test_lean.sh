@@ -179,6 +179,16 @@ in_image run "image: another toolchain is a setup reason" 90 "!lake build Proofs
 grep -q "lean-toolchain leanprover/lean4:v4.36.0, the image has leanprover/lean4:v4.35.0" "$tmp/setup" \
   && echo "ok   the setup reason names the toolchain" || { echo "FAIL toolchain reason: $(cat "$tmp/setup" 2>&1)"; fails=$((fails + 1)); }
 rm -rf "$repo/lean/.aeneas" "$repo/lean/.lake"
+# heavy-queue's own lean/: the backend at vendor/aeneas and packagesDir vendor/packages.
+image_env=(HQRC_LEAN_PREBAKED="$tmp/prebaked" LEAN_TOOLCHAIN_PREBAKED=leanprover/lean4:v4.36.0 HQRC_SETUP_REASON_FILE="$tmp/setup")
+mkdir -p "$repo/vlean" && cp "$repo/lean/lean-toolchain" "$repo/vlean/"
+sed -e 's|"packagesDir": ".lake/packages"|"packagesDir": "vendor/packages"|' -e 's|"dir": ".aeneas/backends/lean"|"dir": "vendor/aeneas"|' \
+  "$repo/lean/lake-manifest.json" > "$repo/vlean/lake-manifest.json"
+git -C "$repo" add vlean && git -C "$repo" -c user.name=t -c user.email=t@t commit -qm vendor
+ARGS="--dir vlean -- HeavyQueue" in_image run "image: the vendor/ layout of heavy-queue's lean/" 0 "lake build HeavyQueue in vlean" "ran on mac, exit 0"
+[ "$(readlink "$repo/vlean/vendor/aeneas")" = "$tmp/prebaked/aeneas/backends/lean" ] && [ "$(readlink "$repo/vlean/vendor/packages")" = "$tmp/prebaked/project/.lake/packages" ] \
+  && echo "ok   vendor/aeneas is the backend, vendor/packages the prebaked packages" || { echo "FAIL vendor links"; fails=$((fails + 1)); }
+rm -rf "$repo/vlean/vendor"
 printf 'spark2 1 yes\nspark1 1 no\n' > "$tmp/config/hosts"
 
 # --- Refused before anything runs ---
