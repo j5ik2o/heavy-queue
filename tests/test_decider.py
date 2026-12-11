@@ -414,6 +414,18 @@ class DeciderTest(unittest.TestCase):
         self.decider_pass()
         self.assertEqual(sorted(self.granted()), ["other", "prio-2"])
 
+    def test_a_repository_running_only_priority_tickets_starts_its_lean_ticket_before_a_later_one(self) -> None:
+        # 元帥 msg_b61c9b41b546: outside the priority tier a repository's own priority tickets are no load.
+        self.set_machine_limit(4)
+        self.started_ticket(0, "fraktor-prio-1", "o/fraktor", priority="bug:#1")
+        self.started_ticket(1, "fraktor-prio-2", "o/fraktor", priority="bug:#2")
+        self.started_ticket(2, "other-running", "o/other")
+        self.client_ticket(3, "fraktor-lean", "o/fraktor", 21 * 60)
+        self.write_kind(3, "lean")
+        self.client_ticket(4, "other-later", "o/other", 18 * 60)
+        self.decider_pass()
+        self.assertEqual(sorted(self.granted()), ["fraktor-lean", "fraktor-prio-1", "fraktor-prio-2", "other-running"])
+
     # Kind tickets (元帥 msg_cb335872c5c3): one of a kind at a time, and the others pass the one that waits.
 
     def test_a_second_lean_run_waits_while_apalache_and_plain_runs_pass_it(self) -> None:

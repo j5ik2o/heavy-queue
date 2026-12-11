@@ -39,12 +39,17 @@ fn tier(t: &Ticket, now: Option<u64>) -> usize {
     if t.priority { 0 } else if aged(t, now) { 1 } else { 2 }
 }
 
-/// Inside the aged tier only the queue order counts; elsewhere the repository's running tickets.
+/// Inside the aged tier only the queue order counts; in the priority tier the repository's running
+/// tickets; in the last tier those of them that are not priority tickets.
 fn load(ts: &[Ticket], machine: usize, now: Option<u64>, k: usize) -> usize {
-    if tier(&ts[k], now) == 1 {
+    let level = tier(&ts[k], now);
+    if level == 1 {
         return 0;
     }
-    (0..ts.len()).filter(|&p| running_at(ts, machine, p) && ts[k].repo.is_some() && ts[p].repo == ts[k].repo).count()
+    (0..ts.len())
+        .filter(|&p| running_at(ts, machine, p) && ts[k].repo.is_some() && ts[p].repo == ts[k].repo)
+        .filter(|&p| level == 0 || !ts[p].priority)
+        .count()
 }
 
 /// No running ticket is of the ticket's kind.

@@ -18,3 +18,5 @@ import HeavyQueue
 #print axioms heavy_queue.spec.one_per_kind
 #print axioms heavy_queue.spec.kind_does_not_block_others
 #print axioms heavy_queue.spec.kind_free_spec
+#print axioms heavy_queue.spec.running_others_in_repo_spec
+#print axioms heavy_queue.spec.load_spec

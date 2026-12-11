@@ -143,8 +143,49 @@ def decide.running_in_repo
   := do
   decide.running_in_repo_loop tickets machine repo 0#usize 0#usize
 
-/-- [heavy_queue::decide::running_of_kind]: loop 0:
+/-- [heavy_queue::decide::running_others_in_repo]: loop 0:
     Source: 'src/decide.rs', lines 91:4-104:5
+    Visibility: public -/
+@[rust_loop]
+def decide.running_others_in_repo_loop
+  (tickets : Slice decide.Ticket) (machine : Std.Usize) (repo : Std.Usize)
+  (count : Std.Usize) (position : Std.Usize) :
+  Result Std.Usize
+  := do
+  let i := Slice.len tickets
+  if position < i
+  then
+    let ticket ← Slice.index_usize tickets position
+    let b ← decide.is_running ticket position machine
+    let count1 ←
+      if b
+      then
+        if ticket.priority
+        then ok count
+        else
+          match ticket.repo with
+          | none => ok count
+          | some other => if other = repo
+                          then count + 1#usize
+                          else ok count
+      else ok count
+    let position1 ← position + 1#usize
+    decide.running_others_in_repo_loop tickets machine repo count1 position1
+  else ok count
+partial_fixpoint
+
+/-- [heavy_queue::decide::running_others_in_repo]:
+    Source: 'src/decide.rs', lines 88:0-106:1
+    Visibility: public -/
+@[reducible]
+def decide.running_others_in_repo
+  (tickets : Slice decide.Ticket) (machine : Std.Usize) (repo : Std.Usize) :
+  Result Std.Usize
+  := do
+  decide.running_others_in_repo_loop tickets machine repo 0#usize 0#usize
+
+/-- [heavy_queue::decide::running_of_kind]: loop 0:
+    Source: 'src/decide.rs', lines 112:4-125:5
     Visibility: public -/
 @[rust_loop]
 def decide.running_of_kind_loop
@@ -172,7 +213,7 @@ def decide.running_of_kind_loop
 partial_fixpoint
 
 /-- [heavy_queue::decide::running_of_kind]:
-    Source: 'src/decide.rs', lines 88:0-106:1
+    Source: 'src/decide.rs', lines 109:0-127:1
     Visibility: public -/
 @[reducible]
 def decide.running_of_kind
@@ -182,7 +223,7 @@ def decide.running_of_kind
   decide.running_of_kind_loop tickets machine kind 0#usize 0#usize
 
 /-- [heavy_queue::decide::kind_free]:
-    Source: 'src/decide.rs', lines 110:0-115:1
+    Source: 'src/decide.rs', lines 131:0-136:1
     Visibility: public -/
 def decide.kind_free
   (tickets : Slice decide.Ticket) (machine : Std.Usize)
@@ -196,7 +237,7 @@ def decide.kind_free
     ok (i = 0#usize)
 
 /-- [heavy_queue::decide::exclusive_before]: loop 0:
-    Source: 'src/decide.rs', lines 119:4-126:1
+    Source: 'src/decide.rs', lines 140:4-147:1
     Visibility: public -/
 @[rust_loop]
 def decide.exclusive_before_loop
@@ -215,7 +256,7 @@ def decide.exclusive_before_loop
 partial_fixpoint
 
 /-- [heavy_queue::decide::exclusive_before]:
-    Source: 'src/decide.rs', lines 117:0-126:1
+    Source: 'src/decide.rs', lines 138:0-147:1
     Visibility: public -/
 @[reducible]
 def decide.exclusive_before
@@ -223,22 +264,22 @@ def decide.exclusive_before
   decide.exclusive_before_loop tickets index 0#usize
 
 /-- [heavy_queue::decide::TIER_PRIORITY]
-    Source: 'src/decide.rs', lines 128:0-128:35
+    Source: 'src/decide.rs', lines 149:0-149:35
     Visibility: public -/
 @[global_simps, irreducible] def decide.TIER_PRIORITY : Std.Usize := 0#usize
 
 /-- [heavy_queue::decide::TIER_AGED]
-    Source: 'src/decide.rs', lines 129:0-129:31
+    Source: 'src/decide.rs', lines 150:0-150:31
     Visibility: public -/
 @[global_simps, irreducible] def decide.TIER_AGED : Std.Usize := 1#usize
 
 /-- [heavy_queue::decide::TIER_OTHER]
-    Source: 'src/decide.rs', lines 130:0-130:32
+    Source: 'src/decide.rs', lines 151:0-151:32
     Visibility: public -/
 @[global_simps, irreducible] def decide.TIER_OTHER : Std.Usize := 2#usize
 
 /-- [heavy_queue::decide::is_aged]:
-    Source: 'src/decide.rs', lines 133:0-141:1
+    Source: 'src/decide.rs', lines 154:0-162:1
     Visibility: public -/
 def decide.is_aged
   (ticket : decide.Ticket) (now : Option Std.U64) : Result Bool := do
@@ -256,7 +297,7 @@ def decide.is_aged
   else ok false
 
 /-- [heavy_queue::decide::tier]:
-    Source: 'src/decide.rs', lines 144:0-152:1
+    Source: 'src/decide.rs', lines 165:0-173:1
     Visibility: public -/
 def decide.tier
   (ticket : decide.Ticket) (now : Option Std.U64) : Result Std.Usize := do
@@ -269,7 +310,7 @@ def decide.tier
     else ok decide.TIER_OTHER
 
 /-- [heavy_queue::decide::has_room]:
-    Source: 'src/decide.rs', lines 156:0-164:1
+    Source: 'src/decide.rs', lines 177:0-185:1
     Visibility: public -/
 def decide.has_room
   (tickets : Slice decide.Ticket) (ticket : decide.Ticket)
@@ -288,7 +329,7 @@ def decide.has_room
       | some _ => decide.kind_free tickets machine ticket
 
 /-- [heavy_queue::decide::others_running]: loop 0:
-    Source: 'src/decide.rs', lines 170:4-176:5
+    Source: 'src/decide.rs', lines 191:4-197:5
     Visibility: public -/
 @[rust_loop]
 def decide.others_running_loop
@@ -313,7 +354,7 @@ def decide.others_running_loop
 partial_fixpoint
 
 /-- [heavy_queue::decide::others_running]:
-    Source: 'src/decide.rs', lines 167:0-178:1
+    Source: 'src/decide.rs', lines 188:0-199:1
     Visibility: public -/
 @[reducible]
 def decide.others_running
@@ -323,7 +364,7 @@ def decide.others_running
   decide.others_running_loop tickets machine 0#usize 0#usize
 
 /-- [heavy_queue::decide::sought]:
-    Source: 'src/decide.rs', lines 181:0-187:1
+    Source: 'src/decide.rs', lines 202:0-208:1
     Visibility: public -/
 def decide.sought (level : Std.Usize) (aged_only : Bool) : Result Bool := do
   if aged_only
@@ -331,7 +372,7 @@ def decide.sought (level : Std.Usize) (aged_only : Bool) : Result Bool := do
   else ok (level != decide.TIER_PRIORITY)
 
 /-- [heavy_queue::decide::waiting]: loop 0:
-    Source: 'src/decide.rs', lines 192:4-203:1
+    Source: 'src/decide.rs', lines 213:4-224:1
     Visibility: public -/
 @[rust_loop]
 def decide.waiting_loop
@@ -363,7 +404,7 @@ def decide.waiting_loop
 partial_fixpoint
 
 /-- [heavy_queue::decide::waiting]:
-    Source: 'src/decide.rs', lines 190:0-203:1
+    Source: 'src/decide.rs', lines 211:0-224:1
     Visibility: public -/
 @[reducible]
 def decide.waiting
@@ -374,7 +415,7 @@ def decide.waiting
   decide.waiting_loop tickets machine now running aged_only 0#usize
 
 /-- [heavy_queue::decide::priority_allowed]:
-    Source: 'src/decide.rs', lines 210:0-219:1
+    Source: 'src/decide.rs', lines 231:0-240:1
     Visibility: public -/
 def decide.priority_allowed
   (machine : Std.Usize) (running : Std.Usize) (others_running : Std.Usize)
@@ -397,7 +438,7 @@ def decide.priority_allowed
     ok (¬ aged_waiting1)
 
 /-- [heavy_queue::decide::eligible]:
-    Source: 'src/decide.rs', lines 222:0-228:1
+    Source: 'src/decide.rs', lines 243:0-249:1
     Visibility: public -/
 def decide.eligible (level : Std.Usize) (allowed : Bool) : Result Bool := do
   if level = decide.TIER_PRIORITY
@@ -405,7 +446,7 @@ def decide.eligible (level : Std.Usize) (allowed : Bool) : Result Bool := do
   else ok true
 
 /-- [heavy_queue::decide::load]:
-    Source: 'src/decide.rs', lines 232:0-238:1
+    Source: 'src/decide.rs', lines 255:0-263:1
     Visibility: public -/
 def decide.load
   (tickets : Slice decide.Ticket) (machine : Std.Usize) (level : Std.Usize)
@@ -414,10 +455,13 @@ def decide.load
   := do
   if level = decide.TIER_AGED
   then ok 0#usize
-  else decide.running_in_repo tickets machine repo
+  else
+    if level = decide.TIER_PRIORITY
+    then decide.running_in_repo tickets machine repo
+    else decide.running_others_in_repo tickets machine repo
 
 /-- [heavy_queue::decide::chosen]: loop 0:
-    Source: 'src/decide.rs', lines 247:4-273:5
+    Source: 'src/decide.rs', lines 272:4-298:5
     Visibility: public -/
 @[rust_loop]
 def decide.chosen_loop
@@ -468,7 +512,7 @@ def decide.chosen_loop
 partial_fixpoint
 
 /-- [heavy_queue::decide::chosen]:
-    Source: 'src/decide.rs', lines 242:0-275:1
+    Source: 'src/decide.rs', lines 267:0-300:1
     Visibility: public -/
 @[reducible]
 def decide.chosen
@@ -480,7 +524,7 @@ def decide.chosen
     0#usize
 
 /-- [heavy_queue::decide::may_start]:
-    Source: 'src/decide.rs', lines 279:0-301:1
+    Source: 'src/decide.rs', lines 304:0-326:1
     Visibility: public -/
 def decide.may_start
   (tickets : Slice decide.Ticket) (index : Std.Usize) (machine : Std.Usize)

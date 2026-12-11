@@ -52,6 +52,18 @@ termination_by ts.length - p
 /-- How many running tickets belong to repository `r` (`per_repo[r]`). -/
 def runIn (machine : Usize) (ts : List Ticket) (r : Usize) : Nat := runInFrom machine ts r 0
 
+/-- How many running tickets at positions `p` and after are not priority tickets and belong to
+repository `r`. -/
+def runOthersInFrom (machine : Usize) (ts : List Ticket) (r : Usize) (p : Nat) : Nat :=
+  if h : p < ts.length then
+    (if isRunning machine p ts[p] && !ts[p].priority && inRepo r ts[p] then 1 else 0) +
+      runOthersInFrom machine ts r (p + 1)
+  else 0
+termination_by ts.length - p
+
+/-- How many running tickets of repository `r` are not priority tickets. -/
+def runOthersIn (machine : Usize) (ts : List Ticket) (r : Usize) : Nat := runOthersInFrom machine ts r 0
+
 def inKind (c : Usize) (t : Ticket) : Bool :=
   match t.kind with
   | some o => decide (o = c)
@@ -103,10 +115,19 @@ def repoLoad (machine : Usize) (ts : List Ticket) (t : Ticket) : Nat :=
   | some r => runIn machine ts r
   | none => 0
 
+/-- The running tickets of `t`'s repository that are not priority tickets. -/
+def repoOthersLoad (machine : Usize) (ts : List Ticket) (t : Ticket) : Nat :=
+  match t.repo with
+  | some r => runOthersIn machine ts r
+  | none => 0
+
 /-- What the order compares inside a tier: nothing in the tier of tickets that waited AGED, which
-goes by queue order alone, and the repository's running tickets in the others. -/
+goes by queue order alone; the repository's running tickets in the priority tier; and in the last
+tier only those of them that are not priority tickets (元帥 msg_b61c9b41b546). -/
 def loadOf (machine : Usize) (now : Option U64) (ts : List Ticket) (k : Nat) : Nat :=
-  if tierOf now ts[k]! = 1 then 0 else repoLoad machine ts ts[k]!
+  if tierOf now ts[k]! = 1 then 0
+  else if tierOf now ts[k]! = 0 then repoLoad machine ts ts[k]!
+  else repoOthersLoad machine ts ts[k]!
 
 /-- Ticket `k` waits, writes a repository, no exclusive ticket is at or ahead of it, its own
 limit leaves room, given `run` running tickets, and no ticket of its kind runs. -/
