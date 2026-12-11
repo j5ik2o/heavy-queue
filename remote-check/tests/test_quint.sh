@@ -20,9 +20,21 @@ esac
 echo "queue ${HEAVY_QUEUE_DIR:-mac}" >> "$FAKE_LOG"
 exec "$@"
 EOF
+# The verdict lines are quint's own (cliReporting.js), plain or coloured by chalk.
 cat > "$tmp/bin/quint" <<'EOF'
 #!/bin/bash
-echo "local quint $* LOCAL=$HQRC_LOCAL JVM_ARGS=${JVM_ARGS-unset}"
+[ "$1" = --version ] && { echo "${FAKE_QUINT_VERSION:-0.35.0}"; exit 0; }
+echo "${FAKE_QUINT_NAME:-local} quint $* LOCAL=$HQRC_LOCAL JVM_ARGS=${JVM_ARGS-unset}"
+case "${FAKE_QUINT:-ok}" in
+  ok) echo "[ok] No violation found (12ms)." ;;
+  color) printf '\033[32m[ok]\033[39m No violation found \033[90m(12ms).\033[39m\n' ;;
+  silent) ;;
+  banner) echo "Output directory: _apalache-out/server/x"; echo "The Apalache server is running on port 8822. Press Ctrl-C to stop." ;;
+  violation) echo "[violation] Found an issue (34ms)."; exit 1 ;;
+  violation-rc0) echo "[violation] Found an issue (34ms)." ;;
+  ok-and-error) echo "[ok] No violation found (12ms)."; echo "[error] Runtime error (3ms)." ;;
+  quoted-ok) echo "the spec says [ok] No violation found" ;;
+esac
 EOF
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
@@ -34,8 +46,10 @@ printf '%s' "$cmd" > "$FAKE_REMOTE"
 echo "ran $host" >> "$FAKE_LOG"
 v="FAKE_MODE_$host"
 case "${!v:-ok}" in
-  ok) echo "The outcome is: NoError"; echo "heavy-queue-remote-check: exit 0"; exit 0 ;;
-  violation) echo "The outcome is: Error"; echo "heavy-queue-remote-check: exit 1"; exit 1 ;;
+  ok) echo "heavy-queue-quint-verify: quint 0.35.0"; echo "The outcome is: NoError"; echo "[ok] No violation found (12ms)."; echo "heavy-queue-remote-check: exit 0"; exit 0 ;;
+  silent) echo "heavy-queue-quint-verify: quint 0.35.0"; echo "The Apalache server is running on port 8822. Press Ctrl-C to stop."; echo "heavy-queue-remote-check: exit 0"; exit 0 ;;
+  ok-then-cut) echo "heavy-queue-quint-verify: quint 0.35.0"; echo "[ok] No violation found (12ms)."; exit 255 ;;
+  violation) echo "heavy-queue-quint-verify: quint 0.35.0"; echo "The outcome is: Error"; echo "[violation] Found an issue (34ms)."; echo "heavy-queue-remote-check: exit 1"; exit 1 ;;
   busy) exit 75 ;;
 esac
 EOF
@@ -136,6 +150,21 @@ echo notes > "$repo/notes.txt"; echo x >> "$repo/.heavy-queue/remote-check.toml"
 run "other uncommitted files still run on Spark" 0 "ran spark2" "ran on spark" "!uncommitted"
 rm "$repo/notes.txt"; git -C "$repo" checkout -q .heavy-queue/remote-check.toml
 run "after fallbacks of the same repository, a Spark run still says spark" 0 "ran spark2" "ran on spark, exit 0"
+# quint can end with exit 0 and no verdict (an unhandled rejection after it starts Apalache), so exit 0 alone is no pass.
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=silent run "Mac: quint exits 0 with no output: fails closed" 70 "ran on mac" "no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=banner run "Mac: only the Apalache banner, exit 0 (#1397): fails closed" 70 "running on port 8822" "no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=violation-rc0 run "Mac: [violation] with exit 0 fails closed" 70 "[violation] Found an issue" "no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=ok-and-error run "Mac: [ok] next to [error] with exit 0 fails closed" 70 "no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=quoted-ok run "Mac: [ok] not at the start of a line is no verdict" 70 "no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=violation run "Mac: a violation keeps quint's exit 1" 1 "[violation] Found an issue" "ran on mac, exit 1" "!no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=color run "Mac: a coloured [ok] passes" 0 "No violation found" "ran on mac, exit 0" "!no verdict line"
+FAKE_MODE_spark2=ok-then-cut FAKE_QUINT=silent run "an [ok] of a Spark run cut before its result is not the verdict of the Mac run" 70 \
+  "ssh to spark2 cut" "ran on mac" "no verdict line"
+FAKE_MODE_spark2=silent run "Spark: quint exits 0 in the container with no verdict: fails closed" 70 "ran spark2" "!ran spark1" "!local quint" "no verdict line"
+for a in --help --version "--out r.json" "--verbosity 0" --verbosity=0 --out=r.json; do
+  ARGS="$a specs/m.qnt" run "$a hides the verdict: refused before any run" 2 "hides quint's verdict" "!queue " "!ran spark"
+done
+ARGS="--verbosity=1 specs/m.qnt" run "--verbosity=1 still prints the verdict and runs" 0 "ran spark2" "ran on spark, exit 0"
 ARGS="" run "no args: usage" 2 "usage: heavy-queue-quint-verify" "!queue "
 
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
