@@ -54,13 +54,22 @@
 
 `lean/HeavyQueue/Spec.lean` に `runOthersIn`（`runOthersInFrom`）と `repoOthersLoad` を足し、`loadOf` を段ごとの 3 通りにした。`scripts/extract.sh` で `Decide.lean` を抜き直すと、`running_others_in_repo_loop` が足され、`load` が 3 通りの `if` になった（ほかは行番号だけ）。`Refine.lean` には `running_others_in_repo_loop_spec`・`running_others_in_repo_spec` を足し（`running_in_repo_loop_spec` と同じ筋に `others_running_loop_spec` の優先の枝を足したもの）、`load_spec` の結論を 3 通りにし、`chosen_update_spec` の `loadOf` を開く所に `repoOthersLoad` を足した。`Properties.lean` は変えていない。
 
-LEAN_RESULTS
+`heavy-queue run --kind lean` の札の中で `lake build` が通り（3621 ジョブ、終了コード 0）、`lake env lean Axioms.lean` では 21 の定理（今までの 19 に `running_others_in_repo_spec`・`load_spec` を足した）がどれも `propext`・`Classical.choice`・`Quot.sound` だけを使う。公理は増えていない。`lean/HeavyQueue/` に `sorry`・`admit`・`native_decide` は無い。直す前の `main`（M0）を抜き直すと `Decide.lean` は変わらず、証明も通った（道具の版はずれていない）。
 
 ## わざと壊した規則（`scripts/mutants.py`）
 
 足した版は D1〜D3。`load` の文字列に依っていた M5・M8 は、新しい `load` に合わせて書き換える場所を直した。突き合わせは 53,000 本、性質の検査は 10 万本。
 
-MUTANT_RESULTS
+| 版 | 書き換え | Lean | 食い違い | 破れた性質 |
+|---|---|---|---|---|
+| M0 | なし（対照） | 通る | 0 | なし |
+| M5 | 60分超えの段もリポジトリごと | 通らない（`load_spec`） | 42 | 60分超え・順 |
+| M8 | リポジトリの負荷を無視 | 通らない（`load_spec` ほか） | 919 | 順 |
+| D1 | その他の段でも優先の札を数える（直す前の規則） | 通らない（`load_spec`・`running_others_in_repo_loop_spec` ほか） | 71 | 順（`least_key_first`） |
+| D2 | 優先の段でも優先でない札だけを数える | 通らない（`load_spec`・`running_in_repo_loop_spec` ほか） | 338 | 順（`least_key_first`） |
+| D3 | `running_others_in_repo` が優先の札も数える | 通らない（`running_others_in_repo_loop_spec`） | 71 | 順（`least_key_first`） |
+
+ほかの版（M1〜M9、K1〜K4）も突き合わせと性質の検査を流し直し、M1a（答えが変わらない書き換え）を除いて全部が食い違いか破れた性質で落ちた。Lean の段はこの 6 つだけを流した（Mac 全体で Lean は同時 1 本のため）。D1 は証明・突き合わせ・性質の検査に加え、`tests/repo_load.rs` の 3 本でも落ちるので、直す前の規則に戻ると気づける。D2 は 12/11 の形の模擬では数字が変わらない（調査レポート §6.4）が、`tests/repo_load.rs` の `priority_tickets_still_compare_every_running_ticket_of_their_repository` と突き合わせで落ちる。
 
 ## 入れ替えと戻し方
 
