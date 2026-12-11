@@ -22,7 +22,7 @@ exec "$@"
 EOF
 cat > "$tmp/bin/quint" <<'EOF'
 #!/bin/bash
-echo "local quint $* LOCAL=$HQRC_LOCAL"
+echo "local quint $* LOCAL=$HQRC_LOCAL JVM_ARGS=${JVM_ARGS-unset}"
 EOF
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
@@ -76,13 +76,54 @@ quint_image="$("$here/image-ref.sh" quint)"
 run "verify runs on Spark in the quint image" 0 "ran spark2" "NoError" "queue $tmp/queue" \
   "$quint_image 4 6 --runner example.specs" "ran on spark, exit 0, wall " "!local quint" "!other check"
 remote="$(cat "$tmp/remote")"
-if [[ "$remote" == *" -- "*" $(printf '%q' 'quint verify --apalache-version=0.62.4 "$@"') --invariant=safe specs/m.qnt "* ]]; then
+if [[ "$remote" == *" -- "*" $(printf '%q' 'JVM_ARGS=-Xmx3072m quint verify --apalache-version=0.62.4 "$@"') --invariant=safe specs/m.qnt "* ]]; then
   echo "ok   the command is quint verify with the caller's args, over the HEAD's setting"
 else echo "FAIL the command is quint verify with the caller's args"; echo "$remote" | tail -c 300; fails=$((fails + 1)); fi
-[[ "$remote" == *"spark-entry 1 yes 8 6 "* ]] && echo "ok   8 GiB for Apalache by default" || { echo "FAIL memory"; fails=$((fails + 1)); }
+[[ "$remote" == *"spark-entry 1 yes 4 6 "* ]] && echo "ok   4 GiB for Apalache by default" || { echo "FAIL memory"; fails=$((fails + 1)); }
+
+# The remote command, replayed through spark-entry.sh with a fake docker: what the container gets.
+mkdir -p "$tmp/spark/bin" "$tmp/spark/home"
+printf '#!/bin/bash\nexit 0\n' > "$tmp/spark/bin/flock"
+cat > "$tmp/spark/bin/docker" <<'EOF'
+#!/bin/bash
+case "$1" in
+  inspect) echo true ;;
+  run) printf '%s\n' "$@" > "$FAKE_DOCKER_ARGS" ;;
+esac
+exit 0
+EOF
+chmod +x "$tmp/spark/bin/"*
+printf 'MemAvailable:   33554432 kB\n' > "$tmp/spark/meminfo"
+container() { # name: replays $tmp/remote, then checks --memory against -Xmx in the container's command
+  local name=$1 args mem swap xmx
+  : > "$tmp/spark/docker.args"
+  PATH="$tmp/spark/bin:$PATH" HOME="$tmp/spark/home" HQRC_MEMINFO="$tmp/spark/meminfo" FAKE_DOCKER_ARGS="$tmp/spark/docker.args" \
+    bash -c "$(cat "$tmp/remote")" </dev/null >/dev/null 2>&1
+  args="$(cat "$tmp/spark/docker.args")"
+  mem="$(printf '%s\n' "$args" | awk 'p { print; exit } $0 == "--memory" { p = 1 }')"
+  swap="$(printf '%s\n' "$args" | awk 'p { print; exit } $0 == "--memory-swap" { p = 1 }')"
+  xmx="$(printf '%s\n' "$args" | sed -n 's/^JVM_ARGS=-Xmx\([0-9][0-9]*\)m quint verify .*/\1/p')"
+  container_mem=${mem%g} container_xmx=$xmx
+  if [[ "$mem" =~ ^[0-9]+g$ ]] && [ "$swap" = "$mem" ] && [[ "$xmx" =~ ^[0-9]+$ ]] && [ $((xmx + 1024)) -le $((${mem%g} * 1024)) ]; then
+    echo "ok   $name: --memory $mem, -Xmx${xmx}m leaves 1 GiB or more under it"
+  else echo "FAIL $name: --memory '$mem' --memory-swap '$swap' -Xmx '$xmx'"; printf '%s\n' "$args" | sed 's/^/     /' | head -40; fails=$((fails + 1)); fi
+}
+container "the default reaches the container"
+[ "$container_mem/$container_xmx" = 4/3072 ] && echo "ok   defaults: 4 GiB, -Xmx3072m" || { echo "FAIL defaults: $container_mem GiB, -Xmx$container_xmx"; fails=$((fails + 1)); }
+HQRC_MEMORY_GIB=8 run "a larger HQRC_MEMORY_GIB raises the heap with it" 0 "spark-entry 1 yes 8 6 " "ran on spark"
+container "HQRC_MEMORY_GIB=8 reaches the container"
+[ "$container_mem/$container_xmx" = 8/7168 ] && echo "ok   HQRC_MEMORY_GIB=8: 8 GiB, -Xmx7168m" || { echo "FAIL HQRC_MEMORY_GIB=8: $container_mem GiB, -Xmx$container_xmx"; fails=$((fails + 1)); }
+HQRC_QUINT_HEAP_MIB=2048 run "HQRC_QUINT_HEAP_MIB sets a smaller heap" 0 "spark-entry 1 yes 4 6 " "ran on spark"
+container "HQRC_QUINT_HEAP_MIB=2048 reaches the container"
+[ "$container_mem/$container_xmx" = 4/2048 ] && echo "ok   HQRC_QUINT_HEAP_MIB=2048: 4 GiB, -Xmx2048m" || { echo "FAIL HQRC_QUINT_HEAP_MIB=2048: $container_mem GiB, -Xmx$container_xmx"; fails=$((fails + 1)); }
+for bad in "HQRC_QUINT_HEAP_MIB=3073" "HQRC_QUINT_HEAP_MIB=4096" "HQRC_MEMORY_GIB=8 HQRC_QUINT_HEAP_MIB=8192" "HQRC_MEMORY_GIB=1" \
+    "HQRC_QUINT_HEAP_MIB=255" "HQRC_QUINT_HEAP_MIB=1g" "HQRC_QUINT_HEAP_MIB=1;x" "HQRC_MEMORY_GIB=4g"; do
+  o="$(export $bad; run "refused before any queue or ssh: $bad" 2 "heavy-queue-quint-verify: refused" "!queue " "!ran " "!local quint")"
+  echo "$o"; [[ "$o" != FAIL* ]] || fails=$((fails + 1))
+done
 FAKE_MODE_spark2=violation run "a violation on Spark is final, never rerun on the Mac" 1 "ran spark2" "!ran spark1" "!local quint" "ran on spark, exit 1"
 FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy run "Spark busy: the Mac runs it as a kind ticket" 0 \
-  "flag --kind apalache" "queue mac" "local quint verify --apalache-version=0.62.4 --invariant=safe specs/m.qnt LOCAL=1" "ran on mac, exit 0" "!flag --exclusive"
+  "flag --kind apalache" "queue mac" "local quint verify --apalache-version=0.62.4 --invariant=safe specs/m.qnt LOCAL=1 JVM_ARGS=-Xmx3072m" "ran on mac, exit 0" "!flag --exclusive"
 FAKE_NO_KIND=1 FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy run "a heavy-queue without --kind: the Mac runs it exclusive" 0 \
   "flag --exclusive" "local quint verify" "!flag --kind"
 echo 'module m { val x = 1 }' > "$repo/specs/m.qnt"

@@ -77,7 +77,7 @@ bash remote-check/tests/test_fair.sh                 # 列の上限と公平の�
 
 `image.sh clean` が消すのは、今の image のどれでもないタグと、builder の cache のうち `HQRC_BUILD_CACHE_DAYS`（7）日より古いものだけで、cache を丸ごとは消さない。
 
-`~/.config/heavy-queue-remote-check/hosts` は `<ssh の台> <枠> <ボリューム yes|no>` を1行ずつ。spark3・spark4 は CI のランナー専用なので書かない。設定の値は環境変数で変えられる：`HQRC_MEMORY_GIB`（6）、`HQRC_FLOOR_GIB`（6）、`HQRC_CPUS`（8）、`HQRC_JOBS`（4。Mac の `FRAKTOR_JOBS` は使わない）、`HQRC_TIMEOUT_S`（3600）、`HQRC_BUSY_WAIT_MAX_S`（300。全ホスト `rc=75` 時の最大待機秒数、`0` で待機なし）、`HQRC_BUSY_BACKOFF_MIN_S`（5）、`HQRC_BUSY_BACKOFF_MAX_S`（30）、`HQRC_BUSY_JITTER_S`（5）、`HQRC_NO_LOCAL_FALLBACK`（`1`/`true`/`TRUE` で Mac フォールバック全面禁止）、`FRAKTOR_LOCAL_RUST_PAUSE_FILE`（既定 `~/.orca/bots/fraktor-ng-rs/state/rust-build-pause.json`）、`HQRC_LOCAL_MIN_FREE_GIB`（150。Mac 空き容量下限 GiB）。`HQRC_WATCH_FLOOR_GIB` は走っている間の見張りの下限だけを変える試験用（既定は `HQRC_FLOOR_GIB` と同じ）。
+`~/.config/heavy-queue-remote-check/hosts` は `<ssh の台> <枠> <ボリューム yes|no>` を1行ずつ。spark3・spark4 は CI のランナー専用なので書かない。枠が 0 の行は使わない。使える台が1つも無いとき（ファイルが無い・空・全行がコメント・枠がすべて 0）は、Spark の列に並ばず、どの台にも ssh せずに、すぐ Mac に戻る（events.log の理由は `no usable host`）。設定の値は環境変数で変えられる：`HQRC_MEMORY_GIB`（6）、`HQRC_FLOOR_GIB`（6）、`HQRC_CPUS`（8）、`HQRC_JOBS`（4。Mac の `FRAKTOR_JOBS` は使わない）、`HQRC_TIMEOUT_S`（3600）、`HQRC_BUSY_WAIT_MAX_S`（300。全ホスト `rc=75` 時の最大待機秒数、`0` で待機なし）、`HQRC_BUSY_BACKOFF_MIN_S`（5）、`HQRC_BUSY_BACKOFF_MAX_S`（30）、`HQRC_BUSY_JITTER_S`（5）、`HQRC_NO_LOCAL_FALLBACK`（`1`/`true`/`TRUE` で Mac フォールバック全面禁止）、`FRAKTOR_LOCAL_RUST_PAUSE_FILE`（既定 `~/.orca/bots/fraktor-ng-rs/state/rust-build-pause.json`）、`HQRC_LOCAL_MIN_FREE_GIB`（150。Mac 空き容量下限 GiB）。`HQRC_WATCH_FLOOR_GIB` は走っている間の見張りの下限だけを変える試験用（既定は `HQRC_FLOOR_GIB` と同じ）。
 
 ## リポジトリごとの設定
 
@@ -136,7 +136,7 @@ ideo-plus/fraktory 1
 
 ## quint verify（`heavy-queue-quint-verify`）
 
-`heavy-queue-quint-verify [--repo DIR] -- <quint verify の引数>` は、上の流れをそのまま使い、image `quint`（`images/quint/Dockerfile`、quint 0.35.0・Apalache 0.62.4、fraktor-rs の CI と同じ版）で `quint verify --apalache-version=0.62.4 <引数>` を流す。HEAD の設定（`.heavy-queue/remote-check.toml`）は使わない。Mac に戻るときは `heavy-queue run --kind apalache` の札で流す（入っている heavy-queue に `--kind` が無ければ `--exclusive`）。最後の行に流した場所・終了コード・時間を出す。メモリの既定は 8 GiB。image は `image.sh build` で各台に作る。作っていない台は「image が無い」で飛ばされ、どの台にも無ければ Mac に戻る。設計は `docs/kind-tickets.md`。
+`heavy-queue-quint-verify [--repo DIR] -- <quint verify の引数>` は、上の流れをそのまま使い、image `quint`（`images/quint/Dockerfile`、quint 0.35.0・Apalache 0.62.4、fraktor-rs の CI と同じ版）で `quint verify --apalache-version=0.62.4 <引数>` を流す。HEAD の設定（`.heavy-queue/remote-check.toml`）は使わない。Mac に戻るときは `heavy-queue run --kind apalache` の札で流す（入っている heavy-queue に `--kind` が無ければ `--exclusive`）。最後の行に流した場所・終了コード・時間を出す。メモリの既定は 4 GiB（`HQRC_MEMORY_GIB`）。Apalache のヒープは `JVM_ARGS=-Xmx<n>m` で渡し、既定はメモリより 1 GiB 少ない 3072 MiB（`HQRC_QUINT_HEAP_MIB` で変える）。残りの 1 GiB は Z3（JVM の外のメモリ）・JVM 自身・quint のぶん。1 GiB を残さないヒープと数でない値は、列に並ぶ前に終了コード 2 で断る。`apalache-mc` は `JVM_ARGS` に `-Xmx` が無いと `-Xmx4096m` を足し、`JAVA_TOOL_OPTIONS` の `-Xmx` はそれに負けるので、`JVM_ARGS` で渡す。Mac に戻ったときも同じヒープで流すので、結果は流した場所に左右されない。image は `image.sh build` で各台に作る。作っていない台は「image が無い」で飛ばされ、どの台にも無ければ Mac に戻る。設計は `docs/kind-tickets.md`。
 
 ```sh
 bash remote-check/tests/test_quint.sh   # 偽の ssh・heavy-queue・quint での試験
