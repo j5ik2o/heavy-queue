@@ -160,10 +160,10 @@ scripts/watch-kinds.sh 3600 5 3 > ~/heavy-queue-watch-$(date +%Y%m%d-%H%M).tsv
 戻し方は2つある。
 
 - 1つ前の版（main、種類の札の無い判定役）に戻す。`git checkout 18f082c && cargo build --release && bash scripts/install.sh`。判定役の常駐が入れ替わるだけで、走っている札は止まらない（入れ替えと同じ理由）。
-- `scripts/rollback.sh`。待つ側のリンクを `check_pr_queue.py`（自分で判定する Python の写し）に戻し、LaunchAgent を止める。判定役より前の作りまで戻る。
+- `scripts/rollback.sh`。`scripts/install.sh` が入れ替えのときに `~/.local/lib/heavy-queue/prev` に残した直前の判定役と待つ側（`heavy-queue-decider` と `heavy_queue.py` の組）を戻し、LaunchAgent を読み込み直す。リンクは `heavy_queue.py` を指したままで、`--kind` の無い `check_pr_queue.py` には戻らない。残した組が無いとき（初めて入れた後、同じビルドを入れ直しただけのとき、一度戻した後）は何も変えずに終了コード 1 で止まり、上の `git checkout … && cargo build --release && bash scripts/install.sh` を案内する。
 
-どちらでも、前の版は札の `"kind"` を読まないので、種類の札を普通の札として扱い、Lean が同時に何本も始まりうる。戻すのは、`heavy-queue status` に `[種類 …]` の札が無いときにする。呼び出し側を先に `--exclusive` に戻すか、種類の札が終わるのを待つ。戻した後に `--kind` を使う呼び出しは、前の版の待つ側が知らない引数として終了コード 2 で断るので、黙って種類の数の外で流れることはない。
+18f082c に戻すと、その版は札の `"kind"` を読まないので、種類の札を普通の札として扱い、Lean が同時に何本も始まりうる。`rollback.sh` で戻す組も、それが種類の札より前の版なら同じことが起きる。その場合に戻すのは、`heavy-queue status` に `[種類 …]` の札が無いときにする。呼び出し側を先に `--exclusive` に戻すか、種類の札が終わるのを待つ。戻した後に `--kind` を使う呼び出しは、前の版の待つ側が知らない引数として終了コード 2 で断るので、黙って種類の数の外で流れることはない。
 
-`rollback.sh` は別のフォルダで試した（`HEAVY_QUEUE_LIB`・`HEAVY_QUEUE_BIN`・`HEAVY_QUEUE_AGENTS` を一時ディレクトリにし、`--no-launchd`）。`install.sh` の後はリンクが `heavy_queue.py` を指し、その `run --help` に `--kind` がある。`rollback.sh` の後はリンクが `check_pr_queue.py` を指し、plist が消え、判定役の実行ファイルは残る。試験 `test_install_and_rollback_switch_the_link_without_loading_an_agent` も同じことを確かめる。
+`rollback.sh` は別のフォルダで試す（`HEAVY_QUEUE_LIB`・`HEAVY_QUEUE_BIN`・`HEAVY_QUEUE_AGENTS` を一時ディレクトリにし、`--no-launchd`）。`tests/test_rollback.py` は、`install.sh` を2回流した後の `rollback.sh` が1回目の判定役と待つ側に戻り、リンクが `heavy_queue.py` のままで plist も残ることを確かめる。残した組が無いとき、2回目の `rollback.sh`、知らない引数（`--legacy-python-without-kind` など）では、何も変えずに止まることも確かめる。
 
 remote-check は `remote-check/rollback.sh` で前の版に戻る。前の版には `heavy-queue-quint-verify` が無いので、そのリンクも消す。

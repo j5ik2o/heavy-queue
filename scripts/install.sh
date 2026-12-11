@@ -2,7 +2,7 @@
 # Install the decider and the client: ~/.local/bin/heavy-queue-decider, ~/.local/lib/heavy-queue/heavy_queue.py,
 # ~/.local/bin/heavy-queue -> that client, and the LaunchAgent that keeps one decider running.
 # HEAVY_QUEUE_LIB, HEAVY_QUEUE_BIN and HEAVY_QUEUE_AGENTS change the directories; --no-launchd only writes the plist.
-# The Python modules already in the lib directory stay, so scripts/rollback.sh can point the link back at them.
+# The decider and client this replaces stay as a pair in $lib/prev for scripts/rollback.sh.
 set -euo pipefail
 unset CDPATH
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,6 +15,14 @@ mkdir -p "$lib" "$bin" "$agents"
 lib="$(cd "$lib" && pwd)"; bin="$(cd "$bin" && pwd)"
 decider="$root/target/release/heavy-queue-decider"
 [ -x "$decider" ] || { echo "error: build first: cargo build --release" >&2; exit 1; }
+prev="$lib/prev"
+# Reinstalling the same build keeps the pair before it. The pair is moved in by one rename, so it is never half old.
+if [ -f "$bin/heavy-queue-decider" ] && [ -f "$lib/heavy_queue.py" ] &&
+   ! { cmp -s "$decider" "$bin/heavy-queue-decider" && cmp -s "$root/client/heavy_queue.py" "$lib/heavy_queue.py"; }; then
+  rm -rf "$lib/.prev.tmp" && mkdir "$lib/.prev.tmp"
+  cp -p "$bin/heavy-queue-decider" "$lib/heavy_queue.py" "$lib/.prev.tmp/"
+  rm -rf "$prev" && mv "$lib/.prev.tmp" "$prev"
+fi
 # Each file is replaced by a rename, so a run that starts meanwhile reads whole files.
 cp "$decider" "$bin/.heavy-queue-decider.tmp" && mv -f "$bin/.heavy-queue-decider.tmp" "$bin/heavy-queue-decider"
 install -m 0755 "$root/client/heavy_queue.py" "$lib/.heavy_queue.py.tmp" && mv -f "$lib/.heavy_queue.py.tmp" "$lib/heavy_queue.py"
