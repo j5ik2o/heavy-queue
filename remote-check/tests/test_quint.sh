@@ -111,7 +111,7 @@ quint_image="$("$here/image-ref.sh" quint)"
 run "verify runs on Spark in the quint image" 0 "ran spark2" "NoError" "queue $tmp/queue" \
   "$quint_image 4 6 --runner example.specs" "ran on spark, exit 0, wall " "!local quint" "!other check"
 remote="$(cat "$tmp/remote")"
-if [[ "$remote" == *" -- "*'\nJVM_ARGS=-Xmx3072m "$q" verify --apalache-version=0.62.4 "$@"'"' --invariant=safe specs/m.qnt "* ]]; then
+if [[ "$remote" == *" -- "*'\nJVM_ARGS=-Xmx${HQRC_QUINT_HEAP_MIB:-3072}m "$q" verify --apalache-version=0.62.4 "$@"'"' --invariant=safe specs/m.qnt "* ]]; then
   echo "ok   the command is quint verify with the caller's args, over the HEAD's setting"
 else echo "FAIL the command is quint verify with the caller's args"; echo "$remote" | tail -c 300; fails=$((fails + 1)); fi
 [[ "$remote" == *"spark-entry 1 yes 4 6 "* ]] && echo "ok   4 GiB for Apalache by default" || { echo "FAIL memory"; fails=$((fails + 1)); }
@@ -129,7 +129,8 @@ exit 0
 EOF
 chmod +x "$tmp/spark/bin/"*
 printf 'MemAvailable:   33554432 kB\n' > "$tmp/spark/meminfo"
-container() { # name: replays $tmp/remote, then checks --memory against -Xmx in the container's command
+container() { # name: replays $tmp/remote, then checks --memory against the -Xmx the container's command resolves
+  # (HQRC_QUINT_HEAP_MIB given to the container, else the default written in the command)
   local name=$1 args mem swap xmx
   : > "$tmp/spark/docker.args"
   PATH="$tmp/spark/bin:$PATH" HOME="$tmp/spark/home" HQRC_MEMINFO="$tmp/spark/meminfo" FAKE_DOCKER_ARGS="$tmp/spark/docker.args" \
@@ -137,7 +138,8 @@ container() { # name: replays $tmp/remote, then checks --memory against -Xmx in 
   args="$(cat "$tmp/spark/docker.args")"
   mem="$(printf '%s\n' "$args" | awk 'p { print; exit } $0 == "--memory" { p = 1 }')"
   swap="$(printf '%s\n' "$args" | awk 'p { print; exit } $0 == "--memory-swap" { p = 1 }')"
-  xmx="$(printf '%s\n' "$args" | sed -n 's/^JVM_ARGS=-Xmx\([0-9][0-9]*\)m .*verify .*/\1/p')"
+  xmx="$(printf '%s\n' "$args" | sed -n 's/^HQRC_QUINT_HEAP_MIB=\([0-9][0-9]*\)$/\1/p')"
+  [ -n "$xmx" ] || xmx="$(printf '%s\n' "$args" | sed -n 's/^JVM_ARGS=-Xmx\${HQRC_QUINT_HEAP_MIB:-\([0-9][0-9]*\)}m .*verify .*/\1/p')"
   container_mem=${mem%g} container_xmx=$xmx
   if [[ "$mem" =~ ^[0-9]+g$ ]] && [ "$swap" = "$mem" ] && [[ "$xmx" =~ ^[0-9]+$ ]] && [ $((xmx + 1024)) -le $((${mem%g} * 1024)) ]; then
     echo "ok   $name: --memory $mem, -Xmx${xmx}m leaves 1 GiB or more under it"

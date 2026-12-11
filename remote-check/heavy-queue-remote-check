@@ -36,7 +36,16 @@
 # back exits 70, as it ran nothing.
 #
 # Config: ~/.config/heavy-queue-remote-check/hosts, one host per line:
-#   <ssh host> <slots> <volume yes|no>
+#   <ssh host> <slots> <volume yes|no> [key=value ...] [# comment]
+# The options after the third column set that host's own values over the defaults below:
+#   cpus=<n>            --cpus of every run there (HQRC_CPUS)
+#   memory=<GiB>        --memory of a check (HQRC_MEMORY_GIB)
+#   quint_memory=<GiB>  --memory of a quint verify (heavy-queue-quint-verify's HQRC_MEMORY_GIB)
+#   quint_heap_mib=<n>  Apalache's -Xmx there; needs quint_memory, and must leave 1 GiB of it
+#                       (default: quint_memory less 1 GiB)
+#   mode=spark|dedicated  spark (default) needs the inference container running on the host;
+#                       dedicated is a host that has none, and keeps the free memory floor
+# A hosts file with an option that is not understood refuses every run (exit 2), before any list.
 # and ~/.config/heavy-queue-remote-check/repos, one repository per line:
 #   <owner/repo> <most of its runs at once on Spark>
 # A listed repository first waits in a list of its own with that limit, then in the
@@ -152,11 +161,56 @@ local_free_gib() { # <path>
   printf '%s\n' "$((avail_kib / 1048576))"
 }
 
-hosts() { # prints "host slots volume" lines; a host with slots 0 is not one to use
-  awk '!/^[[:space:]]*(#|$)/ && $2 + 0 >= 1' "$config_dir/hosts" 2>/dev/null
-}
+# The kind of run picks the memory a host gives: heavy-queue-quint-verify sets HQRC_PROFILE=quint
+# and the heap it resolved for hosts without options of their own, HQRC_QUINT_HEAP_MIB.
+profile="${HQRC_PROFILE:-check}"
+quint_heap_mib=""
+[ "$profile" = quint ] && quint_heap_mib="${HQRC_QUINT_HEAP_MIB:-}"
 
-total_slots() { hosts | awk '{s+=$2} END{print s+0}'; }
+# Prints "<host> <slots> <volume> <memory GiB> <cpus> <quint heap MiB or -> <mode>" for each host
+# with slots (slots 0 or not a number: not used, as before options). Every line's options are
+# checked, used or not; one that is not understood prints "line <n>: <why>" and fails.
+hosts() {
+  [ -e "$config_dir/hosts" ] || return 0
+  awk -v profile="$profile" -v def_mem="$mem_gib" -v def_cpus="$cpus" -v def_heap="${quint_heap_mib:--}" '
+    function bad(why) { print "line " NR ": " why; exit 1 }
+    function whole(v) { return v ~ /^[1-9][0-9]*$/ && length(v) <= 7 }
+    /^[[:space:]]*(#|$)/ { next }
+    {
+      split("", opt)
+      volume = $3
+      if (index(volume, "=")) bad("the third column is the volume (yes|no), not " volume)
+      for (i = 4; i <= NF; i++) {
+        if (substr($i, 1, 1) == "#") break
+        eq = index($i, "=")
+        if (eq < 2) bad("option " $i " is not key=value")
+        k = substr($i, 1, eq - 1); v = substr($i, eq + 1)
+        if (k in opt) bad(k " appears twice")
+        if (k == "cpus" || k == "memory" || k == "quint_memory" || k == "quint_heap_mib") {
+          if (!whole(v)) bad(k "=" v " is not a whole number of 1 or more")
+        } else if (k == "mode") {
+          if (v != "spark" && v != "dedicated") bad("mode=" v " is not spark or dedicated")
+        } else bad("unknown option " k " (cpus, memory, quint_memory, quint_heap_mib, mode)")
+        opt[k] = v
+      }
+      if ("quint_heap_mib" in opt && !("quint_memory" in opt)) bad("quint_heap_mib needs quint_memory on the same line")
+      heap = "-"
+      if ("quint_memory" in opt) {
+        heap = ("quint_heap_mib" in opt) ? opt["quint_heap_mib"] + 0 : opt["quint_memory"] * 1024 - 1024
+        if (heap < 256 || heap + 1024 > opt["quint_memory"] * 1024)
+          bad("-Xmx" heap "m under quint_memory=" opt["quint_memory"] ": the heap must be 256 MiB or more and leave 1 GiB of it")
+      }
+      if ($2 + 0 < 1) next
+      if (profile == "quint") {
+        mem = ("quint_memory" in opt) ? opt["quint_memory"] : def_mem
+        if (heap == "-") heap = def_heap
+      } else {
+        mem = ("memory" in opt) ? opt["memory"] : def_mem
+        heap = "-"
+      }
+      print $1, $2, (volume == "" ? "no" : volume), mem, (("cpus" in opt) ? opt["cpus"] : def_cpus), heap, (("mode" in opt) ? opt["mode"] : "spark")
+    }' "$config_dir/hosts"
+}
 
 if [ "${1:-}" = status ]; then
   HEAVY_QUEUE_DIR="$queue_dir" HEAVY_QUEUE_CONFIG="$config_dir/slots" heavy-queue status
@@ -165,9 +219,11 @@ if [ "${1:-}" = status ]; then
     echo "== list of ${gate%/}"
     HEAVY_QUEUE_DIR="${gate%/}" HEAVY_QUEUE_CONFIG="${gate%/}.slots" heavy-queue status
   done
-  while read -r h _ _; do
+  table="$(hosts)" || { echo "$config_dir/hosts: $table (every run is refused until it is fixed)"; table=""; }
+  while read -r h _; do
+    [ -n "$h" ] || continue
     ssh -n "${ssh_opts[@]}" "$h" "awk '/^MemAvailable/{printf \"$h MemAvailable %dGiB, \", \$2/1048576}' /proc/meminfo; docker ps --filter label=heavy-queue-remote-check --format '{{.Names}} {{.RunningFor}}' | tr '\n' ' '; echo" 2>/dev/null || echo "$h: ssh failed"
-  done < <(hosts)
+  done <<< "$table"
   exit 0
 fi
 
@@ -249,6 +305,17 @@ else
   image="$("$self_dir/image-ref.sh" "$image_name")" || refuse "image $image_name is not one this tool builds (image-ref.sh --all)"
 fi
 
+case "$profile" in
+  check) ;;
+  quint) [[ "$quint_heap_mib" =~ ^[1-9][0-9]{0,6}$ ]] || { event "refused repo=$repo reason=HQRC_PROFILE=quint needs HQRC_QUINT_HEAP_MIB, not '$quint_heap_mib'"; exit 2; } ;;
+  *) event "refused repo=$repo reason=HQRC_PROFILE='$profile' is not check or quint"; exit 2 ;;
+esac
+# The hosts file is read whole here, before any list, and again by the dispatch step, which runs
+# this script anew (the file can change while the run waits): an option that is not understood
+# refuses the run with exit 2; it never falls back to defaults or to the Mac.
+refuse_hosts() { event "refused repo=$repo reason=$config_dir/hosts $1"; exit 2; }
+host_table="$(hosts)" || refuse_hosts "$host_table"
+
 guard_local_fallback() { # <fallback_reason>
   local fallback_reason=$1
   if is_truthy "${HQRC_NO_LOCAL_FALLBACK:-}"; then
@@ -308,7 +375,7 @@ run_on_mac() {
 
 [ "${FRAKTOR_CHECK_PR_LOCAL:-}" = 1 ] && run_on_mac "FRAKTOR_CHECK_PR_LOCAL=1"
 # Before the remote list: with no host to run on, waiting there only delays the Mac.
-[ -n "$(hosts)" ] || run_on_mac "no usable host in $config_dir/hosts (missing, empty, commented out or slots 0)"
+[ -n "$host_table" ] || run_on_mac "no usable host in $config_dir/hosts (missing, empty, commented out or slots 0)"
 # HQRC_DIRTY_PATHSPEC narrows which uncommitted files send the run to the Mac (heavy-queue-quint-verify: *.qnt).
 [ -z "$(git status --porcelain --untracked-files=normal -- "${HQRC_DIRTY_PATHSPEC:-.}")" ] || run_on_mac "uncommitted or untracked files (only commits are sent)"
 origin_url="$(git remote get-url origin)"
@@ -330,7 +397,7 @@ git merge-base --is-ancestor "$base" "$head" 2>/dev/null || base="$(git merge-ba
 
 if [ -z "${HQRC_DISPATCH:-}" ]; then
   # Wait in the remote list, then come back here to dispatch while holding it.
-  printf '%s\n' "$(total_slots)" > "$config_dir/slots"
+  printf '%s\n' "$(printf '%s\n' "$host_table" | awk '{s+=$2} END{print s+0}')" > "$config_dir/slots"
   result="$(mktemp "$state_dir/result.XXXXXX")"
   wait_spark=(env -u HEAVY_QUEUE_HELD HEAVY_QUEUE_DIR="$queue_dir" HEAVY_QUEUE_CONFIG="$config_dir/slots" \
     HQRC_DISPATCH="$result" heavy-queue run "${priority[@]+"${priority[@]}"}" -- \
@@ -381,12 +448,13 @@ while :; do
   reasons=()
   busy_count=0
   non_busy_count=0
-  while read -r h slots volume; do
+  while read -r h slots volume mem hcpus heap mode; do
+    [ -n "$h" ] || continue
     a="$(ssh -n "${ssh_opts[@]}" "$h" "awk '/^MemAvailable/{printf \"%d\", \$2/1048576}' /proc/meminfo" 2>/dev/null)"
     if [ -z "$a" ]; then reasons+=("$h:ssh"); non_busy_count=$((non_busy_count + 1)); continue; fi
-    if [ "$a" -lt $((mem_gib + floor_gib)) ]; then reasons+=("$h:mem=${a}GiB"); non_busy_count=$((non_busy_count + 1)); continue; fi
-    candidates+=("$a $h $slots $volume")
-  done < <(hosts)
+    if [ "$a" -lt $((mem + floor_gib)) ]; then reasons+=("$h:mem=${a}GiB"); non_busy_count=$((non_busy_count + 1)); continue; fi
+    candidates+=("$a $h $slots $volume $mem $hcpus $heap $mode")
+  done <<< "$host_table"
   [ "${#candidates[@]}" -gt 0 ] || fail "no host available (${reasons[*]-})"
 
   if [ -z "$bundle" ]; then
@@ -398,11 +466,17 @@ while :; do
     fi
   fi
 
-  while read -r a h slots volume; do
+  while read -r a h slots volume mem hcpus heap mode; do
     event "start repo=$repo head=${head:0:9} base=${base:0:9} host=$h mem=${a}GiB log=$log_file"
     t0=$SECONDS
+    # The host's settings reach spark-entry.sh as variables: dedicated only when the host says so
+    # (a check on a host of three columns gets the command line it always had), and a quint run's
+    # heap always (the host's, or the one heavy-queue-quint-verify resolved).
+    host_env=""
+    [ "$mode" = dedicated ] && host_env="HQRC_HOST_MODE=dedicated "
+    [ "$heap" = - ] || host_env="${host_env}HQRC_QUINT_HEAP_MIB=$heap "
     # shellcheck disable=SC2029  # the command line is built here on purpose
-    ssh "${ssh_opts[@]}" "$h" "${kache_env}bash -c $(printf '%q' "$entry") spark-entry $slots $volume $mem_gib $floor_gib $cpus $limit_s $image $jobs ${HQRC_WATCH_FLOOR_GIB:-$floor_gib} $runner-- $(printf '%q ' "${inner_args[@]}" "${args[@]+"${args[@]}"}")" \
+    ssh "${ssh_opts[@]}" "$h" "${kache_env}${host_env}bash -c $(printf '%q' "$entry") spark-entry $slots $volume $mem $floor_gib $hcpus $limit_s $image $jobs ${HQRC_WATCH_FLOOR_GIB:-$floor_gib} $runner-- $(printf '%q ' "${inner_args[@]}" "${args[@]+"${args[@]}"}")" \
       < "$bundle" 2>&1 | tee -a "$log_file"
     rc=${PIPESTATUS[0]}
     line="$(grep -a '^heavy-queue-remote-check: \(exit\|setup\) ' "$log_file" | tail -1)"

@@ -60,4 +60,26 @@ run cache-reset
 expect "cache-reset removes the volumes not in use" "removed heavy-queue-remote-check-cache-example.other-1" \
   "kept heavy-queue-remote-check-cache-1 (in use)" "!rmi" "!prune"
 
+# Each Dockerfile builds on Spark (arm64) and on the AMD host (amd64): every download that names an
+# architecture sits in an arm of `case "$(dpkg --print-architecture)"`, the arm64 pins are the ones
+# Spark has always used, and any other architecture stops the build.
+for f in Dockerfile images/quint/Dockerfile; do
+  d="$(cat "$here/$f")"
+  ok=1
+  [[ "$d" == *'case "$(dpkg --print-architecture)" in'* ]] || ok=0
+  [[ "$d" == *'arm64)'* && "$d" == *'amd64)'* ]] || ok=0
+  [[ "$d" == *'*) echo "unsupported architecture'*'exit 1'* ]] || ok=0
+  # Outside the case arms, no line but a comment names an architecture.
+  outside="$(awk '/case "\$\(dpkg --print-architecture\)" in/ { c = 1 } c && /esac/ { c = 0; next } !c && !/^#/' "$here/$f" | grep -nE 'arm64|aarch64|x64|x86_64|amd64')" && ok=0
+  if [ $ok = 1 ]; then echo "ok   $f picks its downloads by architecture (arm64, amd64, else stop)"
+  else echo "FAIL $f picks its downloads by architecture"; echo "$outside" | sed 's/^/     /'; fails=$((fails + 1)); fi
+done
+d="$(cat "$here/Dockerfile")"
+for pin in KACHE_SHA256_ARM64=183f6c69006fe37741bd0c2deb56747815349f7760695262dbca71b1bb83de93 \
+    KACHE_SHA256_AMD64=af8c4f205bde66cf650efd35d9d912f9d631e3a19cbe410850600186cb9d00f1 \
+    RUSTUP_INIT_SHA256_ARM64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 \
+    RUSTUP_INIT_SHA256_AMD64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55; do
+  if [[ "$d" == *"ARG $pin"* ]]; then echo "ok   Dockerfile pins ${pin%%=*}"; else echo "FAIL Dockerfile pins $pin"; fails=$((fails + 1)); fi
+done
+
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

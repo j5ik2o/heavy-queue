@@ -7,7 +7,7 @@
 1. `heavy-queue-remote-check [--priority <kind>:#<issue>] [--all]` を作業ツリーで呼ぶ（fraktor-rs の `scripts/check_pr.sh` は、これが PATH にあれば呼ぶ）。
 2. Mac 側は heavy-queue の**別の列**（`~/.cache/heavy-queue-remote-check/queue`、上限は hosts の枠の合計、`HEAVY_QUEUE_CONFIG=~/.config/heavy-queue-remote-check/slots`）で待つ。Mac の列の枠は取らない。
 3. 枠を取ったら、空きメモリの多い台から順に、HEAD のうち origin/main に無いコミットだけを `git bundle` にして ssh の標準入力で送る。
-4. Spark 側（`spark-entry.sh`、ssh のコマンドとして送るだけで台には何も入れない）が、台ごとの枠（`flock`）、空きメモリ（コンテナの上限＋下限）、推論のコンテナ（`spark-ds41f`）が動いていること、イメージがあることを確かめて、使い捨てのコンテナを起こす。走っている間は 10 秒ごとに空きを見て、下限を割ったらコンテナを止める。ssh が切れたら（書き込みの失敗で）コンテナを消す。コンテナには `timeout` の上限もある。
+4. Spark 側（`spark-entry.sh`、ssh のコマンドとして送るだけで台には何も入れない）が、台ごとの枠（`flock`）、空きメモリ（コンテナの上限＋下限）、推論のコンテナ（`spark-ds41f`）が動いていること（`mode=dedicated` の台では見ない）、イメージがあることを確かめて、使い捨てのコンテナを起こす。走っている間は 10 秒ごとに空きを見て、下限を割ったらコンテナを止める。ssh が切れたら（書き込みの失敗で）コンテナを消す。コンテナには `timeout` の上限もある。
 5. コンテナ（`inner.sh`）は public の GitHub から匿名で clone し、bundle を取り込んで HEAD を作り、origin/main を呼び元の SHA に合わせて `scripts/check_pr.sh` を流す。最後の行に `heavy-queue-remote-check: exit <N>` を出す。設定のあるリポジトリでは、`inner.sh` の代わりに Mac が毎回送る `runner.sh` が同じ準備をして、設定のコマンドを流す。
 
 ## Mac に戻すとき（自動、`~/.local/state/heavy-queue-remote-check/events.log` に理由を残す）
@@ -32,9 +32,9 @@ Mac へ戻す直前に次のガードを確認し、引っ掛かった場合は 
 
 ## `fraktor-rs` 経路の `kache` 分離キャッシュ
 
-`fraktor-rs` の image（`remote-check/Dockerfile`）には ARM64 向けの `kunobi-ninja/kache v2.5.1`（`kache` / `kache-engine`、`KACHE_SHA256` で SHA-256 固定）を含め、`fraktor-rs` 専用経路（`--runner` なし・`inner.sh`）でのみ 2 層分離キャッシュを有効にする。
+`fraktor-rs` の image（`remote-check/Dockerfile`）には `kunobi-ninja/kache v2.5.1`（`kache` / `kache-engine`、arm64 は `KACHE_SHA256_ARM64`、amd64 は `KACHE_SHA256_AMD64` で SHA-256 固定）を含め、`fraktor-rs` 専用経路（`--runner` なし・`inner.sh`）でのみ 2 層分離キャッシュを有効にする。
 
-- **L1（RW・`remote-check` 専用）**: ホストの `~/.cache/fraktor-hqrc-kache`（`HQRC_KACHE_LOCAL_DIR` で変更可）を `/var/cache/hqrc-kache:rw` でマウントし、コンテナ内の `local_max_size = "30GiB"` で運用する。ホスト側 `spark-entry.sh` が作成時に `runner`（`uid=1001`）向けの POSIX ACL を付与する。
+- **L1（RW・`remote-check` 専用）**: ホストの `~/.cache/fraktor-hqrc-kache`（`HQRC_KACHE_LOCAL_DIR` で変更可）を `/var/cache/hqrc-kache:rw` でマウントし、コンテナ内の `local_max_size = "30GiB"` で運用する。ホスト側 `spark-entry.sh` が作成時に `runner`（コンテナ内 `uid=1001`）向けの POSIX ACL を付与する。rootful Docker（Spark）ではホストでも uid 1001 だが、rootless Docker（AMD 機）ではコンテナ内 uid n（n ≥ 1）がホストの subuid「開始値 + n − 1」になるので、`docker info` で rootless を見分け、`getsubids`（無ければ `/etc/subuid`）の開始値 + 1000 を ACL に書く（`j5ik2o-desktop-ai` では 231072 + 1000 = 232072）。uid 1001 のままだと rootless では書き込めず、`inner.sh` が黙ってコンテナ内の `/tmp/kache-local` に逃げる。
 - **L2（RO 専用・任意）**: ホストに本番 CI ランナー用の `~/.cache/fraktor-kache-remote` が存在する場合のみ `/var/cache/kache-remote:ro` で読み取り専用マウントし、`remote_readonly = true`・`remote_key_listing = false` で参照する。本番 CI キャッシュへの RW マウントは絶対に付けない。存在しないホストでは L1 のみで動作する。
 - **他リポ完全非干渉**: `.heavy-queue/remote-check.toml`（`--runner`）を使う他リポ（`fraktory` 等）では、`fraktor-hqrc-kache` / `fraktor-kache-remote` のマウントも `KACHE_*` / `RUSTC_WRAPPER` の注入も一切行わない。
 - **キルスイッチ（即時無効化）**: 呼び出し元で `KACHE_DISABLED=1`（`true`・`TRUE` も可）を指定すると、Mac `heavy-queue-remote-check` → `spark-entry.sh` → `docker run -e KACHE_DISABLED=...` → `inner.sh` 全段に伝搬し、キャッシュをマウントせず `unset RUSTC_WRAPPER` を強制する。
@@ -68,6 +68,7 @@ HEAVY_QUEUE_DIR=~/.cache/heavy-queue-remote-check/queue HEAVY_QUEUE_CONFIG=~/.co
 heavy-queue-remote-check status                      # 別の列の札と、各台の空き・走っているコンテナ
 bash remote-check/rollback.sh                        # 直前の install.sh で入れ替える前の版に戻す
 bash remote-check/tests/test_entry.sh                # Mac 側の判断の試験（偽の ssh と heavy-queue）
+bash remote-check/tests/test_hosts.sh                # hosts の台ごとの設定・dedicated・rootless の ACL の試験（偽の ssh と docker）
 bash remote-check/tests/test_kache.sh                # kache 分離キャッシュ・他リポ非干渉・キルスイッチの試験
 bash remote-check/tests/test_image.sh                # image.sh の試験（偽の ssh と docker）
 bash remote-check/tests/test_fair.sh                 # 列の上限と公平の試験（本物の heavy-queue と判定役、偽の ssh）
@@ -77,7 +78,42 @@ bash remote-check/tests/test_fair.sh                 # 列の上限と公平の�
 
 `image.sh clean` が消すのは、今の image のどれでもないタグと、builder の cache のうち `HQRC_BUILD_CACHE_DAYS`（7）日より古いものだけで、cache を丸ごとは消さない。
 
-`~/.config/heavy-queue-remote-check/hosts` は `<ssh の台> <枠> <ボリューム yes|no>` を1行ずつ。spark3・spark4 は CI のランナー専用なので書かない。枠が 0 の行は使わない。使える台が1つも無いとき（ファイルが無い・空・全行がコメント・枠がすべて 0）は、Spark の列に並ばず、どの台にも ssh せずに、すぐ Mac に戻る（events.log の理由は `no usable host`）。設定の値は環境変数で変えられる：`HQRC_MEMORY_GIB`（6）、`HQRC_FLOOR_GIB`（6）、`HQRC_CPUS`（8）、`HQRC_JOBS`（4。Mac の `FRAKTOR_JOBS` は使わない）、`HQRC_TIMEOUT_S`（3600）、`HQRC_BUSY_WAIT_MAX_S`（300。全ホスト `rc=75` 時の最大待機秒数、`0` で待機なし）、`HQRC_BUSY_BACKOFF_MIN_S`（5）、`HQRC_BUSY_BACKOFF_MAX_S`（30）、`HQRC_BUSY_JITTER_S`（5）、`HQRC_NO_LOCAL_FALLBACK`（`1`/`true`/`TRUE` で Mac フォールバック全面禁止）、`FRAKTOR_LOCAL_RUST_PAUSE_FILE`（既定 `~/.orca/bots/fraktor-ng-rs/state/rust-build-pause.json`）、`HQRC_LOCAL_MIN_FREE_GIB`（150。Mac 空き容量下限 GiB）。`HQRC_WATCH_FLOOR_GIB` は走っている間の見張りの下限だけを変える試験用（既定は `HQRC_FLOOR_GIB` と同じ）。
+`~/.config/heavy-queue-remote-check/hosts` は `<ssh の台> <枠> <ボリューム yes|no> [key=value ...] [# コメント]` を1行ずつ（4 列目からは任意。書き方は下の「台ごとの設定（4 列目から）」）。spark3・spark4 は CI のランナー専用なので書かない。枠が 0 の行は使わない。使える台が1つも無いとき（ファイルが無い・空・全行がコメント・枠がすべて 0）は、Spark の列に並ばず、どの台にも ssh せずに、すぐ Mac に戻る（events.log の理由は `no usable host`）。設定の値は環境変数で変えられる：`HQRC_MEMORY_GIB`（6）、`HQRC_FLOOR_GIB`（6）、`HQRC_CPUS`（8）、`HQRC_JOBS`（4。Mac の `FRAKTOR_JOBS` は使わない）、`HQRC_TIMEOUT_S`（3600）、`HQRC_BUSY_WAIT_MAX_S`（300。全ホスト `rc=75` 時の最大待機秒数、`0` で待機なし）、`HQRC_BUSY_BACKOFF_MIN_S`（5）、`HQRC_BUSY_BACKOFF_MAX_S`（30）、`HQRC_BUSY_JITTER_S`（5）、`HQRC_NO_LOCAL_FALLBACK`（`1`/`true`/`TRUE` で Mac フォールバック全面禁止）、`FRAKTOR_LOCAL_RUST_PAUSE_FILE`（既定 `~/.orca/bots/fraktor-ng-rs/state/rust-build-pause.json`）、`HQRC_LOCAL_MIN_FREE_GIB`（150。Mac 空き容量下限 GiB）。`HQRC_WATCH_FLOOR_GIB` は走っている間の見張りの下限だけを変える試験用（既定は `HQRC_FLOOR_GIB` と同じ）。
+
+## 台ごとの設定（4 列目から）
+
+3 列だけの行は、これまでと同じ既定（check は 6 GiB・8 CPU、quint は 4 GiB・`-Xmx3072m`、推論のコンテナが動いていないと `rc=78`）で流れる。check で ssh に送るコマンドは1文字も変わらない。quint では、ヒープを `HQRC_QUINT_HEAP_MIB=3072` としてコンテナに渡す形に変わったが、使うヒープは同じ。4 列目からの `key=value` で、その台だけの値を決められる。
+
+| キー | 値 | 意味（書かないとき） |
+| --- | --- | --- |
+| `cpus` | 1 以上の整数 | その台のコンテナの `--cpus`（`HQRC_CPUS`、既定 8） |
+| `memory` | 1 以上の整数（GiB） | check のコンテナの `--memory`（`HQRC_MEMORY_GIB`、既定 6） |
+| `quint_memory` | 1 以上の整数（GiB） | quint verify のコンテナの `--memory`（`heavy-queue-quint-verify` の `HQRC_MEMORY_GIB`、既定 4） |
+| `quint_heap_mib` | 1 以上の整数（MiB） | その台での Apalache の `-Xmx`。`quint_memory` と同じ行に書く（`quint_memory` だけなら、それより 1 GiB 少ないヒープ） |
+| `mode` | `spark` か `dedicated` | `dedicated` は推論のコンテナの無い専用機。`rc=78` の見張りをしない。空きメモリの下限（入るときと走っている間）はそのまま効く（既定 `spark`） |
+
+- 台の値は、その台について環境変数の既定より優先する。空きメモリの確認（`MemAvailable` ≥ その台のコンテナの上限 + `HQRC_FLOOR_GIB`）も、その台の値で行う。
+- `quint_heap_mib` は 256 MiB 以上で、`quint_memory` のうち 1 GiB を残す（`quint_heap_mib + 1024 <= quint_memory * 1024`）。残さない値は PR #21 の検査と同じく断る。
+- 読めない行（知らないキー、同じキーの2回目、数でない値・0・負の値・単位つきの値、`key=value` の形でない語、3 列目に書いた `key=value`、余白の足りないヒープ、`quint_memory` の無い `quint_heap_mib`）が1行でもあると、check も quint verify も、列に並ぶ前に理由（`hosts line <n>: ...`）を出して終了コード 2 で止まる。枠 0 の行も読む。黙って既定に戻すことも、Mac に戻すこともしない。待っている間に書き換えた場合も、Spark の枠を取った後の段で同じように 2 で止まる。
+- `#` で始まる語から後ろはコメントとして読まない。
+- quint verify のヒープは、その台の値が `HQRC_QUINT_HEAP_MIB` としてコンテナに渡り、コマンドの `JVM_ARGS=-Xmx${HQRC_QUINT_HEAP_MIB:-<Mac の値>}m` で使われる。Mac に戻ったときは、Mac で決めたヒープ（既定 3072）で流す。台によってヒープが違うので、メモリの境目にかかる仕様では、流した台によって結果が変わりうる。
+
+### AMD 機 `j5ik2o-desktop-ai`（x86_64・32 CPU・62 GiB・rootless Docker）
+
+```
+# <ssh の台> <枠> <ボリューム> [台ごとの設定]
+j5ik2o-desktop-ai 3 yes cpus=10 memory=12 quint_memory=12 quint_heap_mib=8192 mode=dedicated
+```
+
+- 同時 3 本、1 本あたり 10 CPU・12 GiB（3 本で 36 GiB、残り 20 GiB 余り）、quint の Apalache は `-Xmx8192m`（12 GiB のうち 4 GiB が Z3・JVM・quint のぶん）。推論のコンテナは無いので `mode=dedicated`。
+- image は `image.sh build j5ik2o-desktop-ai` で、その台の上で `linux/amd64` として作る（Dockerfile は `dpkg --print-architecture` で arm64 と amd64 の取り込み物を選び、それ以外の架構では止まる）。タグは Dockerfile の中身の hash なので、Spark（arm64）と同じタグになる。
+- rootless Docker では `cgroup.controllers` が `cpu memory pids` だけなので、使うのは `--cpus`・`--memory`・`--memory-swap`・`--pids-limit` だけ（`--cpuset-cpus` や `io.*` は使わない）。`--user` は付けず、image の `runner` で走らせる。名前つきボリューム（`/cache`）は image の `/cache` の持ち主（`runner`）を引き継ぐので、そのまま書ける。
+- `~/.cache/fraktor-hqrc-kache` の中身には、kache が利用者だけに許す権限で作るもの（`out-dirs` など）があり、ホストの `ai` からは消せない（Spark の uid 1001 でも同じ）。中身を消すときは、`runner` としてコンテナから消す：
+
+```sh
+ssh j5ik2o-desktop-ai 'docker run --rm --cap-drop ALL --security-opt no-new-privileges -v ~/.cache/fraktor-hqrc-kache:/d \
+  --entrypoint sh "$(docker images -q heavy-queue-remote-check | head -1)" -c "find /d -mindepth 1 -delete"'
+```
 
 ## リポジトリごとの設定
 
@@ -136,7 +172,7 @@ ideo-plus/fraktory 1
 
 ## quint verify（`heavy-queue-quint-verify`）
 
-`heavy-queue-quint-verify [--repo DIR] -- <quint verify の引数>` は、上の流れをそのまま使い、image `quint`（`images/quint/Dockerfile`、quint 0.35.0・Apalache 0.62.4、fraktor-rs の CI と同じ版）で `quint verify --apalache-version=0.62.4 <引数>` を流す。HEAD の設定（`.heavy-queue/remote-check.toml`）は使わない。Mac に戻るときは `heavy-queue run --kind apalache` の札で流す（入っている heavy-queue に `--kind` が無ければ `--exclusive`）。最後の行に流した場所・終了コード・時間を出す。合格は、終了コード 0 で、最後に流した quint の標準出力に `[ok]` の行（`--observation` で止まったときは `[observed]`）があり、`[violation]`・`[failure]`・`[error]` の行が無いときだけ。quint は Apalache を起こした後の未処理の reject で、判定行を出さずに 0 で終わることがある（quint 0.32.0・0.35.0、fraktor-rs #1397）。その 0 は終了コード 70 にする。判定行を消す `--help`・`--version`・`--out`・`--verbosity 0` は、流す前に断る（終了コード 2）。リポジトリに `node_modules/.bin/quint` があればそれを使い、どの quint の何版で流したかを出す（CI の 0.35.0 と違えばそう書く）。メモリの既定は 4 GiB（`HQRC_MEMORY_GIB`）。Apalache のヒープは `JVM_ARGS=-Xmx<n>m` で渡し、既定はメモリより 1 GiB 少ない 3072 MiB（`HQRC_QUINT_HEAP_MIB` で変える）。残りの 1 GiB は Z3（JVM の外のメモリ）・JVM 自身・quint のぶん。1 GiB を残さないヒープと数でない値は、列に並ぶ前に終了コード 2 で断る。`apalache-mc` は `JVM_ARGS` に `-Xmx` が無いと `-Xmx4096m` を足し、`JAVA_TOOL_OPTIONS` の `-Xmx` はそれに負けるので、`JVM_ARGS` で渡す。Mac に戻ったときも同じヒープで流すので、結果は流した場所に左右されない。image は `image.sh build` で各台に作る。作っていない台は「image が無い」で飛ばされ、どの台にも無ければ Mac に戻る。設計は `docs/kind-tickets.md`。
+`heavy-queue-quint-verify [--repo DIR] -- <quint verify の引数>` は、上の流れをそのまま使い、image `quint`（`images/quint/Dockerfile`、quint 0.35.0・Apalache 0.62.4、fraktor-rs の CI と同じ版）で `quint verify --apalache-version=0.62.4 <引数>` を流す。HEAD の設定（`.heavy-queue/remote-check.toml`）は使わない。Mac に戻るときは `heavy-queue run --kind apalache` の札で流す（入っている heavy-queue に `--kind` が無ければ `--exclusive`）。最後の行に流した場所・終了コード・時間を出す。合格は、終了コード 0 で、最後に流した quint の標準出力に `[ok]` の行（`--observation` で止まったときは `[observed]`）があり、`[violation]`・`[failure]`・`[error]` の行が無いときだけ。quint は Apalache を起こした後の未処理の reject で、判定行を出さずに 0 で終わることがある（quint 0.32.0・0.35.0、fraktor-rs #1397）。その 0 は終了コード 70 にする。判定行を消す `--help`・`--version`・`--out`・`--verbosity 0` は、流す前に断る（終了コード 2）。リポジトリに `node_modules/.bin/quint` があればそれを使い、どの quint の何版で流したかを出す（CI の 0.35.0 と違えばそう書く）。メモリの既定は 4 GiB（`HQRC_MEMORY_GIB`）。Apalache のヒープは `JVM_ARGS=-Xmx<n>m` で渡し、既定はメモリより 1 GiB 少ない 3072 MiB（`HQRC_QUINT_HEAP_MIB` で変える）。残りの 1 GiB は Z3（JVM の外のメモリ）・JVM 自身・quint のぶん。1 GiB を残さないヒープと数でない値は、列に並ぶ前に終了コード 2 で断る。`apalache-mc` は `JVM_ARGS` に `-Xmx` が無いと `-Xmx4096m` を足し、`JAVA_TOOL_OPTIONS` の `-Xmx` はそれに負けるので、`JVM_ARGS` で渡す。Mac に戻ったときも同じヒープで流す。ただし `hosts` で `quint_memory`・`quint_heap_mib` を書いた台では、その台の値で流す（上の「台ごとの設定」）。image は `image.sh build` で各台に作る。作っていない台は「image が無い」で飛ばされ、どの台にも無ければ Mac に戻る。設計は `docs/kind-tickets.md`。
 
 ```sh
 bash remote-check/tests/test_quint.sh   # 偽の ssh・heavy-queue・quint での試験

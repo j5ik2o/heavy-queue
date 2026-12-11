@@ -9,7 +9,13 @@
 #   - the container is removed when this script ends for any reason;
 #   - a hard timeout on the container.
 # Exit codes other than the container's: 75 busy, 76 low memory, 77 no image,
-# 78 inference container not running, 79 stopped by the memory floor.
+# 78 inference container not running, 79 stopped by the memory floor, 2 a bad HQRC_QUINT_HEAP_MIB.
+# The host's options in the Mac's hosts file arrive as variables:
+#   HQRC_HOST_MODE=dedicated  a host with no inference container: that check is skipped (any
+#                             other value keeps it); the free memory checks stay
+#   HQRC_QUINT_HEAP_MIB=<n>   given to the container, where heavy-queue-quint-verify's command
+#                             reads it for Apalache's -Xmx
+# Docker may be rootful (Spark) or rootless (the AMD host); see the kache ACL below.
 # Usage: spark-entry.sh <slots> <volume yes|no> <memory GiB> <floor GiB> <cpus>
 #        <timeout s> <image> <jobs> <watch floor GiB> [--runner <repo key> <script>]
 #        -- <inner.sh or runner script args...>
@@ -33,7 +39,12 @@ mkdir -p "$state"
 say() { echo "heavy-queue-remote-check[$(hostname -s)]: $*" >&2; }
 avail_gib() { awk '/^MemAvailable/{printf "%d", $2/1048576}' "${HQRC_MEMINFO:-/proc/meminfo}"; }
 
-for inference in ${HQRC_INFERENCE:-spark-ds41f}; do
+heap_env=()
+if [ -n "${HQRC_QUINT_HEAP_MIB:-}" ]; then
+  [[ "$HQRC_QUINT_HEAP_MIB" =~ ^[1-9][0-9]{0,6}$ ]] || { say "HQRC_QUINT_HEAP_MIB='$HQRC_QUINT_HEAP_MIB' is not a number of MiB"; exit 2; }
+  heap_env=(-e "HQRC_QUINT_HEAP_MIB=$HQRC_QUINT_HEAP_MIB")
+fi
+[ "${HQRC_HOST_MODE:-spark}" = dedicated ] || for inference in ${HQRC_INFERENCE:-spark-ds41f}; do
   if [ "$(docker inspect -f '{{.State.Running}}' "$inference" 2>/dev/null)" != true ]; then
     say "$inference is not running; not starting here"
     exit 78
@@ -87,9 +98,20 @@ if [ -z "$runner" ]; then
     mkdir -p "$hqrc_kache_dir"
     if command -v setfacl >/dev/null 2>&1; then
       host_uid="$(id -u)"
+      # The image's runner is uid 1001. Under rootful Docker that is uid 1001 on the host too;
+      # under rootless Docker the container's uid n (n >= 1) is the host's subordinate uid
+      # <start> + n - 1, so the ACL names that one (uid 1001 there would leave the cache unwritable).
+      runner_uid=1001
+      # Read whole before matching: grep -q in a pipe can end before docker and fail under pipefail.
+      security="$(docker info --format '{{range .SecurityOptions}}{{println .}}{{end}}' 2>/dev/null)"
+      if [[ $'\n'"$security"$'\n' == *$'\n'name=rootless$'\n'* ]]; then
+        sub_start="$(getsubids "$(id -un)" 2>/dev/null | awk 'NR == 1 { print $3 }')"
+        [[ "$sub_start" =~ ^[0-9]+$ ]] || sub_start="$(awk -F: -v n="$(id -un)" -v u="$host_uid" '$1 == n || $1 == u { print $2; exit }' /etc/subuid 2>/dev/null)"
+        if [[ "$sub_start" =~ ^[0-9]+$ ]]; then runner_uid=$((sub_start + 1000)); else say "rootless Docker without a subuid range for $(id -un); kache's cache stays in the container"; fi
+      fi
       chmod 0770 "$hqrc_kache_dir" 2>/dev/null || true
-      setfacl -m "u:${host_uid}:rwx,u:1001:rwx,g::rwx,o::---,m::rwx" \
-        -m "d:u:${host_uid}:rwx,d:u:1001:rwx,d:g::rwx,d:o::---,d:m::rwx" \
+      setfacl -m "u:${host_uid}:rwx,u:${runner_uid}:rwx,g::rwx,o::---,m::rwx" \
+        -m "d:u:${host_uid}:rwx,d:u:${runner_uid}:rwx,d:g::rwx,d:o::---,d:m::rwx" \
         "$hqrc_kache_dir" 2>/dev/null || true
     fi
     kache_args+=(
@@ -130,7 +152,7 @@ rm -f "$state/slot-$slot.stopped"
 docker run -i --rm --name "$name" --label "$label=1" \
   --cpus "$cpus" --memory "${mem}g" --memory-swap "${mem}g" --pids-limit 8192 \
   --cap-drop ALL --security-opt no-new-privileges \
-  -e "HQRC_JOBS=$jobs" "${volume_args[@]+"${volume_args[@]}"}" "${kache_args[@]+"${kache_args[@]}"}" \
+  -e "HQRC_JOBS=$jobs" "${heap_env[@]+"${heap_env[@]}"}" "${volume_args[@]+"${volume_args[@]}"}" "${kache_args[@]+"${kache_args[@]}"}" \
   --entrypoint timeout "$image" --signal=KILL "$limit" "${run_args[@]}" "$@"
 rc=$?
 if [ -f "$state/slot-$slot.stopped" ]; then
