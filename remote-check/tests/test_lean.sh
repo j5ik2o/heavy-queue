@@ -117,15 +117,15 @@ remote: $(cat "$tmp/remote")"
 lean_image="$("$here/image-ref.sh" lean)"
 # --- On the remote host ---
 run "lake build runs remotely in the lean image" 0 "ran spark2" "queue $tmp/queue" \
-  "$lean_image 4 6 --runner example.proofs" "ran on spark, exit 0, wall " "!lake build Proofs in" "!other check"
+  "$lean_image 4 6 --runner example.proofs" "ran on remote, exit 0, wall " "!lake build Proofs in" "!other check"
 remote="$(cat "$tmp/remote")"
 [[ "$remote" == *"spark-entry 1 yes 8 6 "* ]] && echo "ok   8 GiB for Lean by default" || { echo "FAIL memory"; echo "${remote:0:300}"; fails=$((fails + 1)); }
 [[ "$remote" == *" Proofs "* && "$remote" != *"echo other check"* ]] \
   && echo "ok   the command is the lean one with the caller's args, over the HEAD's setting" \
   || { echo "FAIL the command"; fails=$((fails + 1)); }
-FAKE_MODE_spark2=sorry run "a sorry with exit 0 is not a pass (70)" 70 "declaration uses" "counted as a failure" "ran on spark, exit 70"
-FAKE_MODE_spark2=empty run "exit 0 with no output of a run is not a pass (70)" 70 "counted as a failure" "!ran on spark, exit 0"
-FAKE_MODE_spark2=fail run "a failing build is final, not rerun on the Mac" 1 "ran spark2" "ran on spark, exit 1" "!queue mac"
+FAKE_MODE_spark2=sorry run "a sorry with exit 0 is not a pass (70)" 70 "declaration uses" "counted as a failure" "ran on remote, exit 70"
+FAKE_MODE_spark2=empty run "exit 0 with no output of a run is not a pass (70)" 70 "counted as a failure" "!ran on remote, exit 0"
+FAKE_MODE_spark2=fail run "a failing build is final, not rerun on the Mac" 1 "ran spark2" "ran on remote, exit 1" "!queue mac"
 FAKE_MODE_spark2=setup run "the image cannot serve the project: setup, so the Mac runs it" 0 \
   "setup lean-prebaked mathlib abc" "flag --kind lean" "queue mac" "lake build Proofs in lean" "ran on mac, exit 0"
 FAKE_MODE_spark2=ok-then-cut run "a run cut off: the Mac's run is the one judged" 0 "flag --kind lean" "queue mac" "ran on mac, exit 0"

@@ -10,6 +10,8 @@
 # The last line is the sentinel the Mac side reads:
 #   heavy-queue-remote-check: exit <N>     the command ran and returned N
 #   heavy-queue-remote-check: setup <why>  it never ran; the Mac side falls back
+# A command that finds it cannot run in this image (heavy-queue-lean-verify, when the image's
+# prebaked Lean is not the project's) writes why to $HQRC_SETUP_REASON_FILE: that is a setup line.
 set -uo pipefail
 url=$1 base=$2 head=$3 command=$4
 shift 4
@@ -47,8 +49,14 @@ fi
 echo "heavy-queue-remote-check: head $(git rev-parse --short HEAD) base $(git rev-parse --short "$base") setup $(($(date +%s) - t0))s"
 
 unset CARGO_TARGET_DIR
-HQRC_LOCAL=1 bash -c "$command" heavy-queue-remote-check "$@"
+reason_file=$work/setup-reason
+rm -f "$reason_file"
+HQRC_LOCAL=1 HQRC_SETUP_REASON_FILE=$reason_file bash -c "$command" heavy-queue-remote-check "$@"
 rc=$?
+if [ -s "$reason_file" ]; then
+  echo "heavy-queue-remote-check: setup $(head -n 1 "$reason_file")"
+  exit 90
+fi
 oom=$(awk '$1=="oom_kill"{print $2}' /sys/fs/cgroup/memory.events 2>/dev/null)
 if [ "${oom:-0}" != 0 ]; then
   echo "heavy-queue-remote-check: setup oom-kill-$oom"
