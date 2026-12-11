@@ -69,8 +69,8 @@ for f in Dockerfile images/quint/Dockerfile; do
   [[ "$d" == *'case "$(dpkg --print-architecture)" in'* ]] || ok=0
   [[ "$d" == *'arm64)'* && "$d" == *'amd64)'* ]] || ok=0
   [[ "$d" == *'*) echo "unsupported architecture'*'exit 1'* ]] || ok=0
-  # Outside the case arms, no line names an architecture.
-  outside="$(awk '/case "\$\(dpkg --print-architecture\)" in/ { c = 1 } c && /esac/ { c = 0; next } !c' "$here/$f" | grep -nE 'arm64|aarch64|x64|x86_64|amd64')" && ok=0
+  # Outside the case arms, no line but a comment names an architecture.
+  outside="$(awk '/case "\$\(dpkg --print-architecture\)" in/ { c = 1 } c && /esac/ { c = 0; next } !c && !/^#/' "$here/$f" | grep -nE 'arm64|aarch64|x64|x86_64|amd64')" && ok=0
   if [ $ok = 1 ]; then echo "ok   $f picks its downloads by architecture (arm64, amd64, else stop)"
   else echo "FAIL $f picks its downloads by architecture"; echo "$outside" | sed 's/^/     /'; fails=$((fails + 1)); fi
 done

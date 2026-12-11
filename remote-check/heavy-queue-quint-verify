@@ -22,7 +22,10 @@
 # JVM_ARGS=-Xmx<n>m, the variable apalache-mc reads (it adds -Xmx4096m when JVM_ARGS has none, and
 # JAVA_TOOL_OPTIONS loses to that). The GiB left over is for Z3, which is native, the JVM's own
 # memory and quint. A heap that does not leave it is refused, as is any value that is not a number.
-# The same heap is used on the Mac, so a result does not depend on where it ran.
+# A host whose line in hosts has quint_memory (and quint_heap_mib) runs with those instead: the
+# command reads the heap from HQRC_QUINT_HEAP_MIB, which spark-entry.sh gives the container, and
+# heavy-queue-remote-check refuses such a line before any list unless it leaves the same 1 GiB.
+# The Mac runs with the heap resolved here.
 #
 # A pass is exit 0 with quint's "[ok]" line (or "[observed]", when --observation stopped the
 # run) and none of its "[violation]", "[failure]" or "[error]" lines on stdout, after the line
@@ -75,7 +78,7 @@ marker="heavy-queue-quint-verify: quint "
 command="q=quint; [ -x node_modules/.bin/quint ] && q=node_modules/.bin/quint
 v=\"\$(\"\$q\" --version 2>/dev/null)\"
 echo \"$marker\$v (\$q)\$([ \"\$v\" = $QUINT_VERSION ] || echo \", not the $QUINT_VERSION of CI\")\"
-JVM_ARGS=-Xmx${heap_mib}m \"\$q\" verify --apalache-version=$APALACHE_VERSION \"\$@\""
+JVM_ARGS=-Xmx\${HQRC_QUINT_HEAP_MIB:-$heap_mib}m \"\$q\" verify --apalache-version=$APALACHE_VERSION \"\$@\""
 
 mkdir -p "$state_dir"
 work="$(mktemp -d "${TMPDIR:-/tmp}/heavy-queue-quint-verify.XXXXXX")" || exit 70
@@ -86,7 +89,7 @@ tee "$work/copy" < "$work/stdout" &
 copier=$!
 t0=$SECONDS
 # Started in the background only to learn its pid: it logs its fallback as "pid=<pid> fallback".
-HQRC_MEMORY_GIB="$mem_gib" HQRC_DIRTY_PATHSPEC='*.qnt' HQRC_COMMAND="$command" HQRC_IMAGE_NAME=quint HQRC_KIND=apalache \
+HQRC_PROFILE=quint HQRC_QUINT_HEAP_MIB="$heap_mib" HQRC_MEMORY_GIB="$mem_gib" HQRC_DIRTY_PATHSPEC='*.qnt' HQRC_COMMAND="$command" HQRC_IMAGE_NAME=quint HQRC_KIND=apalache \
   "$self_dir/heavy-queue-remote-check" --repo "$repo" "$@" <&0 > "$work/stdout" &
 entry=$!
 wait "$entry"

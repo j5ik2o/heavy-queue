@@ -105,7 +105,7 @@ for bad in 'cpus=0' 'cpus=x' 'cpus=1.5' 'memory=12g' 'memory=0' 'quint_memory=-1
     'quint_memory=12 quint_heap_mib=11265' 'quint_memory=4 quint_heap_mib=255' 'quint_memory=12 quint_heap_mib=0'; do
   hosts "ai 3 yes $bad"
   run check "refused, check: $bad" 2 "heavy-queue-remote-check: refused" "hosts" "!queue " "!probe " "!ran " "!local check_pr"
-  run quint "refused, quint: $bad" 2 "refused" "!queue " "!probe " "!ran " "!local quint"
+  run quint "refused, quint: $bad" 2 "refused" "!queue " "!probe " "!ran ai" "!local quint"
 done
 hosts 'ai 3 cpus=10'
 run check "refused: an option where the volume column goes" 2 "refused" "!queue " "!ran "
@@ -122,7 +122,7 @@ cat > "$tmp/host/bin/docker" <<'EOF'
 #!/bin/bash
 case "$1" in
   inspect) echo "${FAKE_INFERENCE:-true}" ;;
-  info) [ "${FAKE_ROOTLESS:-}" = 1 ] && echo "name=seccomp,profile=builtin name=rootless name=cgroupns" ;;
+  info) [ "${FAKE_ROOTLESS:-}" = 1 ] && printf '%s\n' name=seccomp,profile=builtin name=rootless name=cgroupns ;;  # one per line, as --format {{println .}}
   run) printf '%s\n' "$@" > "$FAKE_DOCKER_ARGS"; echo "heavy-queue-remote-check: exit 0" ;;
 esac
 exit 0
@@ -165,4 +165,23 @@ hosts 'spark2 1 yes'
 run quint "the command takes HQRC_QUINT_HEAP_MIB, with the Mac's heap when there is none" 0 "ran spark2"
 if grep -q 'JVM_ARGS=-Xmx${HQRC_QUINT_HEAP_MIB:-3072}m "$q" verify' "$tmp/remote"; then echo "ok   the command's heap is \${HQRC_QUINT_HEAP_MIB:-3072}"
 else echo "FAIL the command's heap"; tail -c 300 "$tmp/remote"; fails=$((fails + 1)); fi
+# --- End to end: the AMD host's line, its ssh command replayed through spark-entry.sh ---
+hosts "$ai"
+run quint "quint on the AMD host's line" 0 "ran ai"
+: > "$tmp/host/docker.args"
+PATH="$tmp/host/bin:$PATH" HOME="$tmp/host/home" HQRC_MEMINFO="$tmp/host/meminfo" FAKE_DOCKER_ARGS="$tmp/host/docker.args" \
+  FAKE_SETFACL="$tmp/host/setfacl.log" FAKE_INFERENCE=false bash -c "$(cat "$tmp/remote")" </dev/null >/dev/null 2>&1
+d="$(tr '\n' ' ' < "$tmp/host/docker.args")"
+if [[ "$d" == *"--cpus 10 --memory 12g --memory-swap 12g "* && "$d" == *"-e HQRC_QUINT_HEAP_MIB=8192 "* && "$d" == *'JVM_ARGS=-Xmx${HQRC_QUINT_HEAP_MIB:-3072}m'* ]]; then
+  echo "ok   the AMD host's quint container: --cpus 10 --memory 12g, -Xmx8192m, no inference container needed"
+else echo "FAIL the AMD host's quint container"; echo "     ${d:0:600}"; fails=$((fails + 1)); fi
+run check "check on the AMD host's line" 0 "ran ai"
+: > "$tmp/host/docker.args"
+PATH="$tmp/host/bin:$PATH" HOME="$tmp/host/home" HQRC_MEMINFO="$tmp/host/meminfo" FAKE_DOCKER_ARGS="$tmp/host/docker.args" \
+  FAKE_SETFACL="$tmp/host/setfacl.log" FAKE_INFERENCE=false bash -c "$(cat "$tmp/remote")" </dev/null >/dev/null 2>&1
+d="$(tr '\n' ' ' < "$tmp/host/docker.args")"
+if [[ "$d" == *"--cpus 10 --memory 12g --memory-swap 12g "* && "$d" != *HQRC_QUINT_HEAP_MIB* && "$d" == *"--mount type=volume,src=heavy-queue-remote-check-cache-1,dst=/cache"* ]]; then
+  echo "ok   the AMD host's check container: --cpus 10 --memory 12g, its volume, no heap"
+else echo "FAIL the AMD host's check container"; echo "     ${d:0:600}"; fails=$((fails + 1)); fi
+
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

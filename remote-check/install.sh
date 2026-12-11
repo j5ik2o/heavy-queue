@@ -25,6 +25,7 @@ ln -sfn "$lib/heavy-queue-quint-verify" "$HOME/.local/bin/heavy-queue-quint-veri
 if [ ! -s "$config_dir/hosts" ]; then
   cat > "$config_dir/hosts" <<'HOSTS'
 # <ssh host> <slots> <keep a build volume: yes|no>   (spark3 and spark4 run CI; never list them)
+# options after the third column, for that host only (README): cpus= memory= quint_memory= quint_heap_mib= mode=spark|dedicated
 spark2 2 yes
 spark1 2 no
 HOSTS
