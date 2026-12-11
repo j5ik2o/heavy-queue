@@ -9,12 +9,14 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -279,9 +281,61 @@ class DeciderTest(unittest.TestCase):
         self.decider_pass()
         lines = (self.queue / "decider-events.log").read_text().splitlines()
         self.assertEqual(len(lines), 2, lines)
-        self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d start \S+-100\.ticket prio-1 "
-                                   r'reason="priority" running=0 limit=2$')
-        self.assertRegex(lines[1], r' start \S+-101\.ticket other reason="waited over an hour" running=1 limit=2$')
+        iso = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d"
+        first = re.fullmatch(
+            rf"({iso}) start \S+-100\.ticket prio-1 reason=\"priority\" running=0 limit=2 queued_at=({iso}) waited_s=(\d+)",
+            lines[0],
+        )
+        second = re.fullmatch(
+            rf"({iso}) start \S+-101\.ticket other reason=\"waited over an hour\" running=1 limit=2 queued_at=({iso}) waited_s=(\d+)",
+            lines[1],
+        )
+        self.assertIsNotNone(first, lines[0])
+        self.assertIsNotNone(second, lines[1])
+        for match, expected in ((first, 60), (second, 2 * 3600)):
+            assert match is not None
+            started_at = datetime.fromisoformat(match.group(1))
+            queued_at = datetime.fromisoformat(match.group(2))
+            waited_s = int(match.group(3))
+            self.assertEqual(waited_s, int((started_at - queued_at).total_seconds()))
+            self.assertLessEqual(abs(waited_s - expected), 5, match.group(0))
+
+    def test_events_log_records_wait_time_for_kind_and_take_back(self) -> None:
+        self.set_machine_limit(2)
+        unconfirmed = self.write_ticket(0, {
+            "pid": 100, "worktree": "stuck", "enqueued": time.time() - 120, "exclusive": False,
+            "requested": None, "repo": "o/a", "priority": None, "ages": True, "decider": True, "confirms": True,
+        })
+        self.hold(unconfirmed)
+        marker = self.queue / (unconfirmed.name + ".started")
+        marker.touch()
+        began = time.time() - (START_UNCONFIRMED + 10)
+        os.utime(marker, (began, began))
+        self.client_ticket(1, "lean-1", "o/b", 90)
+        self.write_kind(1, "lean")
+        self.decider_pass()
+        lines = (self.queue / "decider-events.log").read_text().splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        iso = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d"
+        take_back = re.fullmatch(
+            rf"({iso}) take-back \S+-100\.ticket stuck "
+            rf'reason="no running marker 30 s after the start; the start goes to the next ticket" '
+            rf"running=1 limit=2 queued_at=({iso}) waited_s=(\d+)",
+            lines[0],
+        )
+        kind_start = re.fullmatch(
+            rf"({iso}) start \S+-101\.ticket lean-1 reason=\"fair order\" running=0 limit=2 queued_at=({iso}) waited_s=(\d+)",
+            lines[1],
+        )
+        self.assertIsNotNone(take_back, lines[0])
+        self.assertIsNotNone(kind_start, lines[1])
+        for match, expected in ((take_back, 120), (kind_start, 90)):
+            assert match is not None
+            event_at = datetime.fromisoformat(match.group(1))
+            queued_at = datetime.fromisoformat(match.group(2))
+            waited_s = int(match.group(3))
+            self.assertEqual(waited_s, int((event_at - queued_at).total_seconds()))
+            self.assertLessEqual(abs(waited_s - expected), 5, match.group(0))
 
     def test_a_second_on_demand_decider_exits_at_once(self) -> None:
         self.set_machine_limit(1)

@@ -137,6 +137,19 @@ pub fn timestamp(seconds: f64, offset: i64) -> String {
     )
 }
 
+/// One line of `decider-events.log`, with `queued_at` and `waited_s` appended at the end so
+/// readers of the existing prefix keep working.
+fn format_event(now: f64, offset: i64, kind: &str, t: &TicketFile, reason: &str, running: usize, machine: usize) -> String {
+    let waited_s = (now.floor() as i64).saturating_sub(t.enqueued.floor() as i64).max(0);
+    format!(
+        "{} {kind} {} {} reason=\"{reason}\" running={running} limit={machine} queued_at={} waited_s={waited_s}\n",
+        timestamp(now, offset),
+        t.name,
+        t.worktree,
+        timestamp(t.enqueued, offset),
+    )
+}
+
 /// Why a ticket was started, in the words of the rule.
 fn start_reason(t: &TicketFile, now: f64) -> &'static str {
     if t.exclusive {
@@ -185,10 +198,11 @@ impl Decider {
         let mut granted = Vec::new();
         loop {
             let passed_over: HashSet<String> = self.skipped.iter().chain(self.taken_back.keys()).cloned().collect();
-            let decided = decisions(&tickets, machine, now_seconds(), &passed_over, last_priority(queue));
+            let now = now_seconds();
+            let decided = decisions(&tickets, machine, now, &passed_over, last_priority(queue));
             if let Some(i) = (0..tickets.len()).find(|&i| decided[i] && tickets[i].decider && !tickets[i].started) {
                 let running = rule_running(&tickets, machine);
-                self.log(queue, "start", &tickets[i], start_reason(&tickets[i], now_seconds()), running, machine);
+                self.log(queue, now, "start", &tickets[i], start_reason(&tickets[i], now), running, machine);
                 tickets::grant(&queue.dir, &tickets[i].name)?;
                 set_last_priority(queue, tickets[i].priority.as_deref().is_some_and(|p| !p.is_empty()))?;
                 tickets[i].started = true;
@@ -205,7 +219,7 @@ impl Decider {
                         if let Some(t) = tickets.iter().find(|t| t.name == name) {
                             let running = rule_running(&tickets, machine);
                             let reason = "chosen 10 s without starting; its owner judges itself";
-                            self.log(queue, "skip", t, reason, running, machine);
+                            self.log(queue, now, "skip", t, reason, running, machine);
                         }
                         self.skipped.insert(name);
                         self.chosen_since = None;
@@ -236,7 +250,7 @@ impl Decider {
             if unconfirmed && t.began.is_some_and(|began| now - began >= START_UNCONFIRMED.as_secs_f64()) {
                 let running = rule_running(tickets, machine);
                 let reason = "no running marker 30 s after the start; the start goes to the next ticket";
-                self.log(queue, "take-back", &tickets[i], reason, running, machine);
+                self.log(queue, now, "take-back", &tickets[i], reason, running, machine);
                 tickets::revoke(&queue.dir, &tickets[i].name)?;
                 tickets[i].started = false;
                 tickets[i].began = None;
@@ -247,16 +261,13 @@ impl Decider {
     }
 
     /// Append one line to the events log; a failure to write it never stops the decision.
-    fn log(&mut self, queue: &Queue, kind: &str, t: &TicketFile, reason: &str, running: usize, machine: usize) {
+    fn log(&mut self, queue: &Queue, now: f64, kind: &str, t: &TicketFile, reason: &str, running: usize, machine: usize) {
         let offset = *self.offset.get_or_insert_with(utc_offset_seconds);
         let path = queue.dir.join(EVENTS_LOG);
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > EVENTS_MAX_BYTES) {
             let _moved = std::fs::rename(&path, queue.dir.join(format!("{EVENTS_LOG}.1")));
         }
-        let line = format!(
-            "{} {kind} {} {} reason=\"{reason}\" running={running} limit={machine}\n",
-            timestamp(now_seconds(), offset), t.name, t.worktree
-        );
+        let line = format_event(now, offset, kind, t, reason, running, machine);
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
             let _written = file.write_all(line.as_bytes());
         }
@@ -427,12 +438,58 @@ pub fn marker_exists(queue: &Queue, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::timestamp;
+    use super::{format_event, timestamp};
+    use crate::tickets::TicketFile;
+
+    fn sample_ticket(enqueued: f64) -> TicketFile {
+        TicketFile {
+            name: "00000000000000000767-73965.ticket".into(),
+            pid: 73965,
+            worktree: "/Users/me/madtom-2".into(),
+            enqueued,
+            exclusive: false,
+            requested: None,
+            legacy: false,
+            started: false,
+            repo: Some("o/fraktor".into()),
+            kind: None,
+            began: None,
+            priority: Some("bug:#1".into()),
+            ages: true,
+            decider: true,
+            confirms: true,
+        }
+    }
 
     #[test]
     fn timestamps_read_as_local_time_with_the_offset() {
         assert_eq!(timestamp(1_796_587_937.6, 9 * 3600), "2026-12-07T05:12:17+09:00");
         assert_eq!(timestamp(0.0, 0), "1970-01-01T00:00:00+00:00");
         assert_eq!(timestamp(951_782_400.0, -5 * 3600), "2000-02-28T19:00:00-05:00");
+    }
+
+    #[test]
+    fn event_lines_append_queued_at_and_waited_s_after_the_existing_fields() {
+        let now = 1_796_587_937.6; // 2026-12-07T05:12:17+09:00
+        let t = sample_ticket(now - 60.0); // 2026-12-07T05:11:17+09:00
+        assert_eq!(
+            format_event(now, 9 * 3600, "start", &t, "priority", 3, 5),
+            "2026-12-07T05:12:17+09:00 start 00000000000000000767-73965.ticket /Users/me/madtom-2 \
+             reason=\"priority\" running=3 limit=5 queued_at=2026-12-07T05:11:17+09:00 waited_s=60\n"
+        );
+        assert_eq!(
+            format_event(now, 9 * 3600, "take-back", &t, "no running marker 30 s after the start; the start goes to the next ticket", 5, 5),
+            "2026-12-07T05:12:17+09:00 take-back 00000000000000000767-73965.ticket /Users/me/madtom-2 \
+             reason=\"no running marker 30 s after the start; the start goes to the next ticket\" running=5 limit=5 \
+             queued_at=2026-12-07T05:11:17+09:00 waited_s=60\n"
+        );
+    }
+
+    #[test]
+    fn waited_s_clamps_negative_clock_skew_to_zero() {
+        let now = 1_796_587_937.6;
+        let future = sample_ticket(now + 5.0);
+        assert!(format_event(now, 9 * 3600, "start", &future, "fair order", 0, 3)
+            .ends_with(" queued_at=2026-12-07T05:12:22+09:00 waited_s=0\n"));
     }
 }
