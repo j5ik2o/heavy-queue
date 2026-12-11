@@ -34,6 +34,8 @@ case "${FAKE_QUINT:-ok}" in
   violation-rc0) echo "[violation] Found an issue (34ms)." ;;
   ok-and-error) echo "[ok] No violation found (12ms)."; echo "[error] Runtime error (3ms)." ;;
   quoted-ok) echo "the spec says [ok] No violation found" ;;
+  observed) echo "[observed] Observed reachedTwo, which stopped the run (40ms)." ;;
+  orphan) sleep 60 2>/dev/null & echo "[ok] No violation found (12ms)." ;;
 esac
 EOF
 cat > "$tmp/bin/ssh" <<'EOF'
@@ -90,7 +92,7 @@ quint_image="$("$here/image-ref.sh" quint)"
 run "verify runs on Spark in the quint image" 0 "ran spark2" "NoError" "queue $tmp/queue" \
   "$quint_image 4 6 --runner example.specs" "ran on spark, exit 0, wall " "!local quint" "!other check"
 remote="$(cat "$tmp/remote")"
-if [[ "$remote" == *" -- "*" $(printf '%q' 'JVM_ARGS=-Xmx3072m quint verify --apalache-version=0.62.4 "$@"') --invariant=safe specs/m.qnt "* ]]; then
+if [[ "$remote" == *" -- "*'\nJVM_ARGS=-Xmx3072m quint verify --apalache-version=0.62.4 "$@"'"' --invariant=safe specs/m.qnt "* ]]; then
   echo "ok   the command is quint verify with the caller's args, over the HEAD's setting"
 else echo "FAIL the command is quint verify with the caller's args"; echo "$remote" | tail -c 300; fails=$((fails + 1)); fi
 [[ "$remote" == *"spark-entry 1 yes 4 6 "* ]] && echo "ok   4 GiB for Apalache by default" || { echo "FAIL memory"; fails=$((fails + 1)); }
@@ -157,6 +159,7 @@ FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=violation-rc0 run "Mac: [
 FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=ok-and-error run "Mac: [ok] next to [error] with exit 0 fails closed" 70 "no verdict line"
 FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=quoted-ok run "Mac: [ok] not at the start of a line is no verdict" 70 "no verdict line"
 FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=violation run "Mac: a violation keeps quint's exit 1" 1 "[violation] Found an issue" "ran on mac, exit 1" "!no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=observed run "Mac: [observed] of --observation passes" 0 "ran on mac, exit 0" "!no verdict line"
 FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=color run "Mac: a coloured [ok] passes" 0 "No violation found" "ran on mac, exit 0" "!no verdict line"
 FAKE_MODE_spark2=ok-then-cut FAKE_QUINT=silent run "an [ok] of a Spark run cut before its result is not the verdict of the Mac run" 70 \
   "ssh to spark2 cut" "ran on mac" "no verdict line"
@@ -165,6 +168,9 @@ for a in --help --version "--out r.json" "--verbosity 0" --verbosity=0 --out=r.j
   ARGS="$a specs/m.qnt" run "$a hides the verdict: refused before any run" 2 "hides quint's verdict" "!queue " "!ran spark"
 done
 ARGS="--verbosity=1 specs/m.qnt" run "--verbosity=1 still prints the verdict and runs" 0 "ran spark2" "ran on spark, exit 0"
+t_orphan=$SECONDS
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=orphan run "a child that outlives quint and holds its stdout (an Apalache left behind) does not hold the run" 0 "ran on mac, exit 0"
+if [ $((SECONDS - t_orphan)) -lt 20 ]; then echo "ok   ...and the run ends in $((SECONDS - t_orphan))s"; else echo "FAIL the run waited $((SECONDS - t_orphan))s for the child"; fails=$((fails + 1)); fi
 ARGS="" run "no args: usage" 2 "usage: heavy-queue-quint-verify" "!queue "
 
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
