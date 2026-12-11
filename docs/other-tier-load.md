@@ -77,3 +77,15 @@
 - 先に `scripts/launchd-trial.sh` で、別の列・別のラベル（`local.heavy-queue.decider.trial`、列は `target/launchd-trial`）の LaunchAgent を試す。12/11 に流すと、最後の 1 つを除いて全部 ok だった。落ちた 1 つ「the machine's queue has no agent of ours」は、本番の `local.heavy-queue.decider` が読み込まれていないことを確かめるもので、入れ替えの後の今は読み込まれているのが正しい。この変更とは関係ない。
 - 本番は `cargo build --release` の後に `scripts/install.sh`。判定役のバイナリを rename で置き換え、LaunchAgent を `bootout` → `bootstrap` で起こし直す。待っている札はそのまま待ち続ける。
 - 戻すときは、前のコミット（この変更の親）を `cargo build --release` して `scripts/install.sh` を流し直す。`scripts/rollback.sh` は使わない。あれは種類の札を知らない Python の写しにリンクを向け直すもので、今流すと `--kind` が受け付けられず、lean・apalache の同時 1 本の守りも外れる。
+
+## 記録
+
+`results/other-tier/` に置いた。直す前は `red-*`、直した後は `green-*`。`mutants-parity.md` と `mutants-lean.md` は `scripts/mutants.py` の出力、`axioms.log` は `lake env lean Axioms.lean` の出力、`launchd-trial.log` は試しの LaunchAgent の出力。`red-test-decider.log` では、直す前の判定役が後に並んだ `other-later` を始めている。
+
+## 未確認事項
+
+- 本番には入れていない。12/11 の流れで fraktor の lean の札が実際に早く始まるかは、入れ替えた後のイベントログでしか確かめられない。
+- 模擬の到着と長さは作った値で、12/11 の実際の到着の列を流し直したものではない。
+- Lean の段（抜き直しと証明）は 20 の版のうち M0・M5・M8・D1・D2・D3 だけで流した。ほかの版は、突き合わせと性質の検査だけを流し直した。
+- `tests/pass_property.rs` は今のまま流した。調査レポート §6.5 にある「優先の多いリポジトリの種類の札を乱数の列に足す」は入れていない。lean の同時 1 本は、`one_per_kind` の証明・性質の検査・`tests/repo_load.rs` の対照で確かめている。
+- `scripts/launchd-trial.sh` の最後の確かめ「FAILED: the machine's queue has no agent of ours」が落ちた。本番の LaunchAgent が読み込まれていないことを確かめるもので、本番が判定役に移った今は落ちるのが正しい（推定。試しの仕組みはそれ以外の 14 の確かめが ok）。このスクリプトは直していない。
