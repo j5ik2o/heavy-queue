@@ -151,8 +151,8 @@ local_free_gib() { # <path>
   printf '%s\n' "$((avail_kib / 1048576))"
 }
 
-hosts() { # prints "host slots volume" lines
-  grep -Ev '^[[:space:]]*(#|$)' "$config_dir/hosts" 2>/dev/null
+hosts() { # prints "host slots volume" lines; a host with slots 0 is not one to use
+  awk '!/^[[:space:]]*(#|$)/ && $2 + 0 >= 1' "$config_dir/hosts" 2>/dev/null
 }
 
 total_slots() { hosts | awk '{s+=$2} END{print s+0}'; }
@@ -298,7 +298,8 @@ run_on_mac() {
 }
 
 [ "${FRAKTOR_CHECK_PR_LOCAL:-}" = 1 ] && run_on_mac "FRAKTOR_CHECK_PR_LOCAL=1"
-[ -s "$config_dir/hosts" ] || run_on_mac "no hosts in $config_dir/hosts"
+# Before the remote list: with no host to run on, waiting there only delays the Mac.
+[ -n "$(hosts)" ] || run_on_mac "no usable host in $config_dir/hosts (missing, empty, commented out or slots 0)"
 # HQRC_DIRTY_PATHSPEC narrows which uncommitted files send the run to the Mac (heavy-queue-quint-verify: *.qnt).
 [ -z "$(git status --porcelain --untracked-files=normal -- "${HQRC_DIRTY_PATHSPEC:-.}")" ] || run_on_mac "uncommitted or untracked files (only commits are sent)"
 origin_url="$(git remote get-url origin)"
@@ -378,7 +379,7 @@ while :; do
     if [ "$a" -lt $((mem_gib + floor_gib)) ]; then reasons+=("$h:mem=${a}GiB"); non_busy_count=$((non_busy_count + 1)); continue; fi
     candidates+=("$a $h $slots $volume")
   done < <(hosts)
-  [ "${#candidates[@]}" -gt 0 ] || fail "no host available (${reasons[*]})"
+  [ "${#candidates[@]}" -gt 0 ] || fail "no host available (${reasons[*]-})"
 
   if [ -z "$bundle" ]; then
     bundle="$(mktemp "$state_dir/bundle.XXXXXX")"
