@@ -203,6 +203,75 @@ theorem running_in_repo_spec (tickets : Slice Ticket) (machine repo : Usize) :
   intro r hr
   simpa using hr
 
+theorem runOthersInFrom_at (machine : Usize) (ts : List Ticket) (r : Usize) (p : Nat) (h : p < ts.length) :
+    runOthersInFrom machine ts r p =
+      (if isRunning machine p ts[p] && !ts[p].priority && inRepo r ts[p] then 1 else 0) +
+        runOthersInFrom machine ts r (p + 1) := by
+  rw [runOthersInFrom]
+  simp [h]
+
+theorem runOthersInFrom_end (machine : Usize) (ts : List Ticket) (r : Usize) (p : Nat) (h : ts.length ≤ p) :
+    runOthersInFrom machine ts r p = 0 := by
+  rw [runOthersInFrom]
+  simp only [show ¬ p < ts.length by scalar_tac, ↓reduceDIte]
+
+/- `running_others_in_repo_loop`: as `running_in_repo_loop`, skipping priority tickets. -/
+theorem running_others_in_repo_loop_spec (tickets : Slice Ticket) (machine repo count position : Usize)
+    (hp : position.val ≤ tickets.length) (hc : count.val ≤ position.val) :
+    decide.running_others_in_repo_loop tickets machine repo count position
+      ⦃ r => r.val = count.val + runOthersInFrom machine tickets.val repo position.val ⦄ := by
+  unfold decide.running_others_in_repo_loop
+  dsimp only
+  split
+  · have hql : position.val < tickets.length := by scalar_tac
+    have hrun := runOthersInFrom_at machine tickets.val repo position.val hql
+    step with Slice.index_usize_spec as ⟨t, ht⟩
+    step with is_running_spec as ⟨b, hb⟩
+    rw [← ht, ← hb] at hrun
+    have hstep : (if b = true then
+        (if t.priority = true then ok count else
+          (match t.repo with
+            | none => ok count
+            | some other => if other = repo then count + 1#usize else ok count))
+        else ok count) ⦃ c => c.val = count.val + (if b && !t.priority && inRepo repo t then 1 else 0) ⦄ := by
+      split
+      · rename_i htrue
+        split
+        · rename_i hpt
+          simp [htrue, hpt]
+        · rename_i hpt
+          cases hr : t.repo with
+          | none => simp [htrue, hpt, inRepo, hr]
+          | some other =>
+            simp only
+            split
+            · rename_i hother
+              step*
+              simp [htrue, hpt, inRepo, hr, hother]
+              scalar_tac
+            · rename_i hother
+              simp [htrue, hpt, inRepo, hr, hother]
+      · rename_i hfalse
+        simp only [Bool.not_eq_true] at hfalse
+        simp [hfalse]
+    step with hstep as ⟨count1, hcount1⟩
+    have hm : (if (b && !t.priority && inRepo repo t) = true then 1 else 0) ≤ 1 := by split <;> simp
+    generalize (if (b && !t.priority && inRepo repo t) = true then 1 else 0) = m at hrun hcount1 hm
+    step*
+  · rw [runOthersInFrom_end _ _ _ _ (by scalar_tac)]
+    simp
+termination_by tickets.length - position.val
+decreasing_by all_goals scalar_tac
+
+@[step]
+theorem running_others_in_repo_spec (tickets : Slice Ticket) (machine repo : Usize) :
+    decide.running_others_in_repo tickets machine repo ⦃ r => r.val = runOthersIn machine tickets.val repo ⦄ := by
+  unfold decide.running_others_in_repo runOthersIn
+  refine WP.spec_mono
+    (running_others_in_repo_loop_spec tickets machine repo 0#usize 0#usize (by simp) (by simp)) ?_
+  intro r hr
+  simpa using hr
+
 theorem kindFrom_at (machine : Usize) (ts : List Ticket) (c : Usize) (p : Nat) (h : p < ts.length) :
     kindFrom machine ts c p =
       (if isRunning machine p ts[p] && inKind c ts[p] then 1 else 0) + kindFrom machine ts c (p + 1) := by
@@ -584,25 +653,39 @@ theorem eligible_spec (lv : Usize) (allowed : Bool) :
       scalar_tac
     simp [this]
 
--- `load`: zero in the aged tier, the repository's running tickets otherwise.
+-- `load`: zero in the aged tier, the repository's running tickets in the priority tier, and those
+-- of them that are not priority tickets in the last tier.
 @[step]
 theorem load_spec (tickets : Slice Ticket) (machine lv repo : Usize) :
     decide.load tickets machine lv repo
-      ⦃ x => x.val = if lv.val = 1 then 0 else runIn machine tickets.val repo ⦄ := by
+      ⦃ x => x.val = if lv.val = 1 then 0 else if lv.val = 0 then runIn machine tickets.val repo
+        else runOthersIn machine tickets.val repo ⦄ := by
   unfold decide.load
   have h1 := tier_aged_val
+  have h0 := tier_priority_val
   split
   · rename_i h
     have : lv.val = 1 := by rw [h, h1]
     simp [this]
   · rename_i h
-    have : lv.val ≠ 1 := by
+    have hn1 : lv.val ≠ 1 := by
       intro h'
       apply h
       scalar_tac
-    refine WP.spec_mono (running_in_repo_spec tickets machine repo) ?_
-    intro x hx
-    simp [this, hx]
+    split
+    · rename_i h'
+      have hz : lv.val = 0 := by rw [h', h0]
+      refine WP.spec_mono (running_in_repo_spec tickets machine repo) ?_
+      intro x hx
+      simp [hz, hx]
+    · rename_i h'
+      have hn0 : lv.val ≠ 0 := by
+        intro h''
+        apply h'
+        scalar_tac
+      refine WP.spec_mono (running_others_in_repo_spec tickets machine repo) ?_
+      intro x hx
+      simp [hn0, hx]
 
 /-! ## The loop of `chosen`
 
@@ -757,7 +840,7 @@ theorem chosen_update_spec (tickets : Slice Ticket) (machine : Usize) (now : Opt
       ⟨hroom, fun h0 => he.mp het (by rw [← htq]; exact h0)⟩
     step with load_spec as ⟨c, hcv⟩
     have hlq : loadOf machine now tickets.val q.val = c.val := by
-      unfold loadOf repoLoad
+      unfold loadOf repoLoad repoOthersLoad
       rw [htq, hcv, ht, hrepo]
     cases best with
     | none =>

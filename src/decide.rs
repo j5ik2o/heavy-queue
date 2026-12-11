@@ -84,6 +84,27 @@ pub fn running_in_repo(tickets: &[Ticket], machine: usize, repo: usize) -> usize
     count
 }
 
+/// How many running tickets that are not priority tickets belong to `repo`.
+pub fn running_others_in_repo(tickets: &[Ticket], machine: usize, repo: usize) -> usize {
+    let mut count = 0;
+    let mut position = 0;
+    while position < tickets.len() {
+        let ticket = &tickets[position];
+        if is_running(ticket, position, machine) && !ticket.priority {
+            match ticket.repo {
+                Some(other) => {
+                    if other == repo {
+                        count += 1;
+                    }
+                }
+                None => {}
+            }
+        }
+        position += 1;
+    }
+    count
+}
+
 /// How many running tickets are of `kind`.
 pub fn running_of_kind(tickets: &[Ticket], machine: usize, kind: usize) -> usize {
     let mut count = 0;
@@ -227,13 +248,17 @@ pub fn eligible(level: usize, allowed: bool) -> bool {
     }
 }
 
-/// What the order compares inside a tier: the running tickets of the repository, except in the
-/// aged tier, which goes by queue order alone, so that no aged ticket waits forever.
+/// What the order compares inside a tier. The aged tier goes by queue order alone, so that no aged
+/// ticket waits forever. The priority tier compares the repository's running tickets; the last tier
+/// only those that are not priority tickets, so a repository's own priority tickets do not hold
+/// back its other tickets (元帥 msg_b61c9b41b546).
 pub fn load(tickets: &[Ticket], machine: usize, level: usize, repo: usize) -> usize {
     if level == TIER_AGED {
         0
-    } else {
+    } else if level == TIER_PRIORITY {
         running_in_repo(tickets, machine, repo)
+    } else {
+        running_others_in_repo(tickets, machine, repo)
     }
 }
 

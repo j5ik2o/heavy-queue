@@ -5,6 +5,8 @@ the Rust decision. It reuses the pinned rule's Ticket and limits.
    repository runs the fewest tickets first, the earlier one among equals; the waited-over tier
    goes by queue position alone (元帥 msg_07be4ba44e69, option a), so none of it waits forever.
    `aged_order="per_repo"` keeps the per-repository order there (option b, for the simulation).
+   In the last tier only the repository's running tickets that are not priority tickets count, so
+   a repository's own priority tickets do not hold back its other tickets (元帥 msg_b61c9b41b546).
 2. With two slots or more, the last free slot is kept for a ticket that is not a priority ticket
    only while such a ticket waits and none of them runs, so at least one of them can run;
    otherwise priority tickets may use every slot (元帥 msg_ba34bf024aad and msg_0e210c9356a1).
@@ -41,6 +43,7 @@ def next_index(
         t for position, t in enumerate(tickets) if t.started or (t.repo is None and position < limit(t))
     ]
     per_repo = Counter(t.repo for t in running)
+    others_per_repo = Counter(t.repo for t in running if not t.priority)
     candidates = []
     for position, t in enumerate(tickets):
         if t.exclusive:
@@ -63,7 +66,12 @@ def next_index(
     for level, position, t in candidates:
         if not allowed(level):
             continue
-        load = 0 if (level == 1 and aged_order == "oldest") else per_repo[t.repo]
+        if level == 1 and aged_order == "oldest":
+            load = 0
+        elif level == 2:
+            load = others_per_repo[t.repo]
+        else:
+            load = per_repo[t.repo]
         keys.append(((level, load, position), position))
     return min(keys)[1] if keys else None
 
