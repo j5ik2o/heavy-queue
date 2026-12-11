@@ -32,7 +32,8 @@
 # local fallback is refused (exit 75) if HQRC_NO_LOCAL_FALLBACK=1, if
 # FRAKTOR_LOCAL_RUST_PAUSE_FILE has active=true, or if free disk space is below
 # HQRC_LOCAL_MIN_FREE_GIB (default 150 GiB). A result line from the check is final:
-# a failing check is never rerun on the Mac.
+# a failing check is never rerun on the Mac. A dispatch step that cannot hand its reason
+# back exits 70, as it ran nothing.
 #
 # Config: ~/.config/heavy-queue-remote-check/hosts, one host per line:
 #   <ssh host> <slots> <volume yes|no>
@@ -281,9 +282,17 @@ guard_local_fallback() { # <fallback_reason>
   fi
 }
 
+# Dispatch step: hand the reason for the Mac back to the step that waits. A reason that
+# cannot be written is exit 70, never 0: that 0 would read as a check that passed.
+fail() {
+  printf '%s\n' "$1" > "$HQRC_DISPATCH" && exit 0
+  event "refused repo=$repo reason=the reason for the Mac could not be handed back ($1)"
+  exit 70
+}
+
 run_on_mac() {
   # Inside the dispatch step we hold the remote ticket: hand the reason back instead.
-  if [ -n "${HQRC_DISPATCH:-}" ]; then echo "$1" > "$HQRC_DISPATCH"; exit 0; fi
+  [ -z "${HQRC_DISPATCH:-}" ] || fail "$1"
   guard_local_fallback "$1"
   event "fallback repo=$repo reason=$1"
   # The remote ticket is released by now; run as the Mac always has, in its list.
@@ -349,7 +358,6 @@ if [ -z "${HQRC_DISPATCH:-}" ]; then
 fi
 
 # Dispatch: we hold a ticket of the remote list. Order hosts by free memory.
-fail() { echo "$1" > "$HQRC_DISPATCH"; exit 0; }
 bundle=""
 trap '[ -n "${bundle:-}" ] && rm -f "$bundle"' EXIT
 entry="$(cat "$self_dir/spark-entry.sh")"

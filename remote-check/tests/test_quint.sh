@@ -20,9 +20,38 @@ esac
 echo "queue ${HEAVY_QUEUE_DIR:-mac}" >> "$FAKE_LOG"
 exec "$@"
 EOF
+# The verdict lines are quint's own (cliReporting.js), plain or coloured by chalk.
 cat > "$tmp/bin/quint" <<'EOF'
 #!/bin/bash
-echo "local quint $* LOCAL=$HQRC_LOCAL JVM_ARGS=${JVM_ARGS-unset}"
+[ "$1" = --version ] && { echo "${FAKE_QUINT_VERSION:-0.35.0}"; exit 0; }
+echo "${FAKE_QUINT_NAME:-local} quint $* LOCAL=$HQRC_LOCAL JVM_ARGS=${JVM_ARGS-unset}"
+case "${FAKE_QUINT:-ok}" in
+  ok) echo "[ok] No violation found (12ms)." ;;
+  color) printf '\033[32m[ok]\033[39m No violation found \033[90m(12ms).\033[39m\n' ;;
+  silent) ;;
+  banner) echo "Output directory: _apalache-out/server/x"; echo "The Apalache server is running on port 8822. Press Ctrl-C to stop." ;;
+  violation) echo "[violation] Found an issue (34ms)."; exit 1 ;;
+  violation-rc0) echo "[violation] Found an issue (34ms)." ;;
+  ok-and-error) echo "[ok] No violation found (12ms)."; echo "[error] Runtime error (3ms)." ;;
+  quoted-ok) echo "the spec says [ok] No violation found" ;;
+  observed) echo "[observed] Observed reachedTwo, which stopped the run (40ms)." ;;
+  ok-then-violation) echo "[ok] No violation found (12ms)."; echo "[violation] Found an issue (34ms)." ;;
+  orphan) sleep 60 2>/dev/null & echo "[ok] No violation found (12ms)." ;;
+esac
+EOF
+# FAKE_TEE=fail: the copy misses its last line (a disk that fills up), and tee exits 1.
+cat > "$tmp/bin/tee" <<'EOF'
+#!/bin/bash
+[ "${FAKE_TEE:-}" = fail ] || exec /usr/bin/tee "$@"
+: > "$1"; held=""; n=0
+while IFS= read -r line; do printf '%s\n' "$line"; [ $n = 0 ] || printf '%s\n' "$held" >> "$1"; held=$line; n=1; done
+exit 1
+EOF
+# FAKE_SED=fail: the wrapper's ANSI filter stops before its last line and fails.
+cat > "$tmp/bin/sed" <<'EOF'
+#!/bin/bash
+if [ "${FAKE_SED:-}" = fail ] && [[ "$*" == *$'\x1b'* ]]; then /usr/bin/sed '$d' "${*: -1}"; exit 1; fi
+exec /usr/bin/sed "$@"
 EOF
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
@@ -34,8 +63,10 @@ printf '%s' "$cmd" > "$FAKE_REMOTE"
 echo "ran $host" >> "$FAKE_LOG"
 v="FAKE_MODE_$host"
 case "${!v:-ok}" in
-  ok) echo "The outcome is: NoError"; echo "heavy-queue-remote-check: exit 0"; exit 0 ;;
-  violation) echo "The outcome is: Error"; echo "heavy-queue-remote-check: exit 1"; exit 1 ;;
+  ok) echo "heavy-queue-quint-verify: quint 0.35.0"; echo "The outcome is: NoError"; echo "[ok] No violation found (12ms)."; echo "heavy-queue-remote-check: exit 0"; exit 0 ;;
+  silent) echo "heavy-queue-quint-verify: quint 0.35.0"; echo "The Apalache server is running on port 8822. Press Ctrl-C to stop."; echo "heavy-queue-remote-check: exit 0"; exit 0 ;;
+  ok-then-cut) echo "heavy-queue-quint-verify: quint 0.35.0"; echo "[ok] No violation found (12ms)."; exit 255 ;;
+  violation) echo "heavy-queue-quint-verify: quint 0.35.0"; echo "The outcome is: Error"; echo "[violation] Found an issue (34ms)."; echo "heavy-queue-remote-check: exit 1"; exit 1 ;;
   busy) exit 75 ;;
 esac
 EOF
@@ -72,11 +103,15 @@ remote: $(cat "$tmp/remote")"
   if [ $ok = 1 ]; then echo "ok   $name"; else echo "FAIL $name (rc=$rc want $want)"; echo "$all" | sed 's/^/     /'; fails=$((fails + 1)); fi
 }
 
+for v in QUINT_VERSION APALACHE_VERSION; do
+  pin="$(sed -n "s/^$v=//p" "$here/heavy-queue-quint-verify")" arg="$(sed -n "s/^ARG $v=//p" "$here/images/quint/Dockerfile")"
+  if [ -n "$pin" ] && [ "$pin" = "$arg" ]; then echo "ok   $v $pin is the image's"; else echo "FAIL $v: '$pin' here, '$arg' in images/quint"; fails=$((fails + 1)); fi
+done
 quint_image="$("$here/image-ref.sh" quint)"
 run "verify runs on Spark in the quint image" 0 "ran spark2" "NoError" "queue $tmp/queue" \
   "$quint_image 4 6 --runner example.specs" "ran on spark, exit 0, wall " "!local quint" "!other check"
 remote="$(cat "$tmp/remote")"
-if [[ "$remote" == *" -- "*" $(printf '%q' 'JVM_ARGS=-Xmx3072m quint verify --apalache-version=0.62.4 "$@"') --invariant=safe specs/m.qnt "* ]]; then
+if [[ "$remote" == *" -- "*'\nJVM_ARGS=-Xmx3072m "$q" verify --apalache-version=0.62.4 "$@"'"' --invariant=safe specs/m.qnt "* ]]; then
   echo "ok   the command is quint verify with the caller's args, over the HEAD's setting"
 else echo "FAIL the command is quint verify with the caller's args"; echo "$remote" | tail -c 300; fails=$((fails + 1)); fi
 [[ "$remote" == *"spark-entry 1 yes 4 6 "* ]] && echo "ok   4 GiB for Apalache by default" || { echo "FAIL memory"; fails=$((fails + 1)); }
@@ -102,7 +137,7 @@ container() { # name: replays $tmp/remote, then checks --memory against -Xmx in 
   args="$(cat "$tmp/spark/docker.args")"
   mem="$(printf '%s\n' "$args" | awk 'p { print; exit } $0 == "--memory" { p = 1 }')"
   swap="$(printf '%s\n' "$args" | awk 'p { print; exit } $0 == "--memory-swap" { p = 1 }')"
-  xmx="$(printf '%s\n' "$args" | sed -n 's/^JVM_ARGS=-Xmx\([0-9][0-9]*\)m quint verify .*/\1/p')"
+  xmx="$(printf '%s\n' "$args" | sed -n 's/^JVM_ARGS=-Xmx\([0-9][0-9]*\)m .*verify .*/\1/p')"
   container_mem=${mem%g} container_xmx=$xmx
   if [[ "$mem" =~ ^[0-9]+g$ ]] && [ "$swap" = "$mem" ] && [[ "$xmx" =~ ^[0-9]+$ ]] && [ $((xmx + 1024)) -le $((${mem%g} * 1024)) ]; then
     echo "ok   $name: --memory $mem, -Xmx${xmx}m leaves 1 GiB or more under it"
@@ -136,6 +171,33 @@ echo notes > "$repo/notes.txt"; echo x >> "$repo/.heavy-queue/remote-check.toml"
 run "other uncommitted files still run on Spark" 0 "ran spark2" "ran on spark" "!uncommitted"
 rm "$repo/notes.txt"; git -C "$repo" checkout -q .heavy-queue/remote-check.toml
 run "after fallbacks of the same repository, a Spark run still says spark" 0 "ran spark2" "ran on spark, exit 0"
+# quint can end with exit 0 and no verdict (an unhandled rejection after it starts Apalache), so exit 0 alone is no pass.
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=silent run "Mac: quint exits 0 with no output: fails closed" 70 "ran on mac" "no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=banner run "Mac: only the Apalache banner, exit 0 (#1397): fails closed" 70 "running on port 8822" "no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=violation-rc0 run "Mac: [violation] with exit 0 fails closed" 70 "[violation] Found an issue" "no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=ok-and-error run "Mac: [ok] next to [error] with exit 0 fails closed" 70 "no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=quoted-ok run "Mac: [ok] not at the start of a line is no verdict" 70 "no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=violation run "Mac: a violation keeps quint's exit 1" 1 "[violation] Found an issue" "ran on mac, exit 1" "!no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=observed run "Mac: [observed] of --observation passes" 0 "ran on mac, exit 0" "!no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=color run "Mac: a coloured [ok] passes" 0 "No violation found" "ran on mac, exit 0" "!no verdict line"
+FAKE_MODE_spark2=ok-then-cut FAKE_QUINT=silent run "an [ok] of a Spark run cut before its result is not the verdict of the Mac run" 70 \
+  "ssh to spark2 cut" "ran on mac" "no verdict line"
+FAKE_MODE_spark2=silent run "Spark: quint exits 0 in the container with no verdict: fails closed" 70 "ran spark2" "!ran spark1" "!local quint" "no verdict line"
+for a in --help --version "--out r.json" "--verbosity 0" --verbosity=0 --out=r.json; do
+  ARGS="$a specs/m.qnt" run "$a hides the verdict: refused before any run" 2 "hides quint's verdict" "!queue " "!ran spark"
+done
+ARGS="--verbosity=1 specs/m.qnt" run "--verbosity=1 still prints the verdict and runs" 0 "ran spark2" "ran on spark, exit 0"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy run "the run says which quint and version ran" 0 "heavy-queue-quint-verify: quint 0.35.0 (quint)" "!(quint), not the"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT_VERSION=0.32.0 run "a quint other than CI's says so" 0 "quint 0.32.0 (quint), not the 0.35.0 of CI" "ran on mac, exit 0"
+mkdir -p "$repo/node_modules/.bin" && cp "$tmp/bin/quint" "$repo/node_modules/.bin/quint"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT_NAME=repo run "the Mac runs the repository's node_modules/.bin/quint first" 0 \
+  "quint 0.35.0 (node_modules/.bin/quint)" "repo quint verify --apalache-version=0.62.4 --invariant=safe specs/m.qnt" "!local quint verify"
+rm -rf "$repo/node_modules"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_TEE=fail FAKE_QUINT=ok-then-violation run "a copy that tee could not finish is no verdict" 70 "[violation] Found an issue" "no verdict line"
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_SED=fail FAKE_QUINT=ok-then-violation run "a verdict filter that fails is no verdict" 70 "[violation] Found an issue" "no verdict line"
+t_orphan=$SECONDS
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_QUINT=orphan run "a child that outlives quint and holds its stdout (an Apalache left behind) does not hold the run" 0 "ran on mac, exit 0"
+if [ $((SECONDS - t_orphan)) -lt 20 ]; then echo "ok   ...and the run ends in $((SECONDS - t_orphan))s"; else echo "FAIL the run waited $((SECONDS - t_orphan))s for the child"; fails=$((fails + 1)); fi
 ARGS="" run "no args: usage" 2 "usage: heavy-queue-quint-verify" "!queue "
 
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

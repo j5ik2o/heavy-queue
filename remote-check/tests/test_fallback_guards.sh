@@ -14,6 +14,8 @@ cat > "$tmp/bin/heavy-queue" <<'EOF'
 [ "$1" = --priority ] && shift 2
 [ "$1" = -- ] && shift
 echo "queue ${HEAVY_QUEUE_DIR:-mac}" >> "$FAKE_LOG"
+# FAKE_BREAK_DISPATCH=1: the dispatch step cannot write its reason back (disk full, file gone).
+[ "${FAKE_BREAK_DISPATCH:-}" = 1 ] && [ -n "${HQRC_DISPATCH:-}" ] && export HQRC_DISPATCH="$FAKE_COUNT_DIR/gone/result"
 exec "$@"
 EOF
 
@@ -202,5 +204,11 @@ HQRC_LOCAL_MIN_FREE_GIB=nope \
 HQRC_BUSY_WAIT_MAX_S=-1 \
   run_case "negative HQRC_BUSY_WAIT_MAX_S is refused with rc=2" 2 \
     "is not a non-negative integer" "!ran " "!local check_pr"
+
+# 16. A reason the dispatch step cannot hand back is no pass: it never ran the check.
+FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_BREAK_DISPATCH=1 \
+  HQRC_BUSY_WAIT_MAX_S=0 FRAKTOR_LOCAL_RUST_PAUSE_FILE="$pause_inactive" FAKE_DF_GIB=300 \
+  run_case "an unwritable dispatch reason fails closed instead of exit 0" 70 \
+    "ran spark2 #1" "could not be handed back" "!local check_pr" "!queue mac" "!done repo="
 
 [ "$fails" = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

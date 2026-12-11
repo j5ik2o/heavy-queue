@@ -23,9 +23,21 @@
 # JAVA_TOOL_OPTIONS loses to that). The GiB left over is for Z3, which is native, the JVM's own
 # memory and quint. A heap that does not leave it is refused, as is any value that is not a number.
 # The same heap is used on the Mac, so a result does not depend on where it ran.
+#
+# A pass is exit 0 with quint's "[ok]" line (or "[observed]", when --observation stopped the
+# run) and none of its "[violation]", "[failure]" or "[error]" lines on stdout, after the line
+# where the run that ended started quint. With --search-observations the search runs after
+# "[ok]" is printed, so a search that dies silently still passes on that "[ok]". quint can
+# end with exit 0 and no verdict at all: an unhandled rejection after it starts Apalache meets
+# its uncaughtException listener, which stops Apalache and lets node drain to exit 0 (quint
+# 0.32.0 and 0.35.0; fraktor-rs #1397). Such a run exits 70. --help, --version, --out and
+# --verbosity 0 print no verdict, so they are refused (exit 2) before anything runs.
+# The repository's node_modules/.bin/quint runs when there is one (fraktor-rs pins the quint
+# of its CI there, with its patches); the run says which quint and version ran.
 set -uo pipefail
 unset CDPATH
-# The Apalache of fraktor-rs's CI and of images/quint (APALACHE_VERSION there).
+# The quint and Apalache of fraktor-rs's CI and of images/quint (QUINT_VERSION and APALACHE_VERSION there).
+QUINT_VERSION=0.35.0
 APALACHE_VERSION=0.62.4
 self_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
 state_dir="${HQRC_STATE_DIR:-$HOME/.local/state/heavy-queue-remote-check}"
@@ -46,17 +58,56 @@ heap_mib="${HQRC_QUINT_HEAP_MIB:-$((mem_gib * 1024 - 1024))}"
 [[ "$heap_mib" =~ ^(0|[1-9][0-9]{0,6})$ ]] || refuse "HQRC_QUINT_HEAP_MIB='$heap_mib' is not a whole number of MiB"
 [ "$heap_mib" -ge 256 ] && [ $((heap_mib + 1024)) -le $((mem_gib * 1024)) ] \
   || refuse "-Xmx${heap_mib}m under --memory ${mem_gib}g: the heap must be 256 MiB or more and leave 1 GiB of the container"
+prev=""
+for a in "$@"; do
+  hides=""
+  case "$a" in --help|--version|--out|--out=*|--verbosity=0) hides=$a ;; esac
+  [ "$prev" = --verbosity ] && [ "$a" = 0 ] && hides="--verbosity 0"
+  [ -z "$hides" ] || refuse "$hides hides quint's verdict, which tells a pass here; run quint itself for that"
+  prev=$a
+done
 repo="$(cd "${repo:-.}" && git rev-parse --show-toplevel)" || exit 2
 
+# The command's first line on stdout marks where a run of quint starts. A Spark run cut off
+# before its result leaves lines of its own ahead of the Mac's, so only lines after the last
+# mark count.
+marker="heavy-queue-quint-verify: quint "
+command="q=quint; [ -x node_modules/.bin/quint ] && q=node_modules/.bin/quint
+v=\"\$(\"\$q\" --version 2>/dev/null)\"
+echo \"$marker\$v (\$q)\$([ \"\$v\" = $QUINT_VERSION ] || echo \", not the $QUINT_VERSION of CI\")\"
+JVM_ARGS=-Xmx${heap_mib}m \"\$q\" verify --apalache-version=$APALACHE_VERSION \"\$@\""
+
 mkdir -p "$state_dir"
+work="$(mktemp -d "${TMPDIR:-/tmp}/heavy-queue-quint-verify.XXXXXX")" || exit 70
+trap 'rm -rf "$work"' EXIT
+mkfifo "$work/stdout" || exit 70
+# quint's stdout goes on to ours as it comes, and into a copy read for the verdict.
+tee "$work/copy" < "$work/stdout" &
+copier=$!
 t0=$SECONDS
 # Started in the background only to learn its pid: it logs its fallback as "pid=<pid> fallback".
-HQRC_MEMORY_GIB="$mem_gib" HQRC_DIRTY_PATHSPEC='*.qnt' HQRC_COMMAND="JVM_ARGS=-Xmx${heap_mib}m quint verify --apalache-version=$APALACHE_VERSION \"\$@\"" HQRC_IMAGE_NAME=quint HQRC_KIND=apalache \
-  "$self_dir/heavy-queue-remote-check" --repo "$repo" "$@" <&0 &
+HQRC_MEMORY_GIB="$mem_gib" HQRC_DIRTY_PATHSPEC='*.qnt' HQRC_COMMAND="$command" HQRC_IMAGE_NAME=quint HQRC_KIND=apalache \
+  "$self_dir/heavy-queue-remote-check" --repo "$repo" "$@" <&0 > "$work/stdout" &
 entry=$!
 wait "$entry"
 rc=$?
+# A child that outlives quint (an Apalache left behind by a killed quint) keeps the pipe
+# open, so the copy never sees its end: by then it has read what quint wrote, and is
+# stopped. A copy whose tee ended by itself with a failure (a full disk) is incomplete.
+for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$copier" 2>/dev/null || break; sleep 0.5; done
+copied=0
+if kill "$copier" 2>/dev/null; then wait "$copier" 2>/dev/null; else wait "$copier"; copied=$?; fi
 where=spark
 grep -q " pid=$entry fallback " "$state_dir/events.log" 2>/dev/null && where=mac
+if [ "$rc" = 0 ]; then
+  if ! { [ "$copied" = 0 ] \
+    && LC_ALL=C sed $'s/\x1b\\[[0-9;]*m//g' "$work/copy" \
+      | awk -v m="$marker" 'index($0, m) == 1 { n = 0; next } { l[++n] = $0 } END { for (i = 1; i <= n; i++) print l[i] }' > "$work/last-run" \
+    && grep -Eq '^\[(ok|observed)\] ' "$work/last-run" \
+    && ! grep -Eq '^\[(violation|failure|error)\]' "$work/last-run"; }; then
+    echo "heavy-queue-quint-verify: quint exited 0 with no verdict line of a pass ([ok] or [observed], and no [violation], [failure] or [error]); counted as a failure" >&2
+    rc=70
+  fi
+fi
 echo "heavy-queue-quint-verify: ran on $where, exit $rc, wall $((SECONDS - t0))s" >&2
 exit "$rc"
