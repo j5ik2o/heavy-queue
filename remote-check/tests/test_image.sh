@@ -70,7 +70,7 @@ expect "cache-reset removes the volumes not in use" "removed heavy-queue-remote-
 
 # Each Dockerfile builds on arm64 and amd64: every download that names an architecture sits in an
 # arm of `case "$(dpkg --print-architecture)"`, and any other architecture stops the build.
-for f in Dockerfile images/quint/Dockerfile; do
+for f in Dockerfile images/quint/Dockerfile images/rust-armv5te/Dockerfile; do
   d="$(cat "$here/$f")"
   ok=1
   [[ "$d" == *'case "$(dpkg --print-architecture)" in'* ]] || ok=0

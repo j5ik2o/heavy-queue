@@ -1,6 +1,7 @@
 #!/bin/bash
 # Prints the image reference for an image name, or every "<name> <reference>" with --all.
 #   rust        Dockerfile + inner.sh here, tagged by their hash
+#               (includes HQRC_EXTRA_APT_PACKAGES / HQRC_RUST_TARGETS when set)
 #   <name>      images/<name>/Dockerfile here, tagged <name>-<hash of that Dockerfile>
 # Exits 1 for a name this tool does not build, so a repository's setting can only pick these.
 set -euo pipefail
@@ -17,7 +18,12 @@ sha256_12() {
 
 ref() {
   case "$1" in
-    rust) echo "$label:$(cat "$here/Dockerfile" "$here/inner.sh" | sha256_12)" ;;
+    rust)
+      if [ -n "${HQRC_EXTRA_APT_PACKAGES:-}" ] || [ -n "${HQRC_RUST_TARGETS:-}" ]; then
+        echo "$label:$({ cat "$here/Dockerfile" "$here/inner.sh"; printf '\nEXTRA_APT_PACKAGES=%s\nRUST_TARGETS=%s\n' "${HQRC_EXTRA_APT_PACKAGES:-}" "${HQRC_RUST_TARGETS:-}"; } | sha256_12)"
+      else
+        echo "$label:$(cat "$here/Dockerfile" "$here/inner.sh" | sha256_12)"
+      fi ;;
     *)
       [[ "$1" =~ ^[a-z0-9][a-z0-9-]*$ ]] && [ -f "$here/images/$1/Dockerfile" ] || return 1
       echo "$label:$1-$(sha256_12 < "$here/images/$1/Dockerfile")" ;;

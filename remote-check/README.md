@@ -110,6 +110,32 @@ image = "rust"
 - `.heavy-queue/remote-check.toml` が無く、`HQRC_COMMAND` や `HQRC_DEFAULT_IMAGE` も未設定の場合は終了コード 2 で理由を出して終了します。
 - `command` の中から `heavy-queue-remote-check` を再帰呼び出ししないでください（`HQRC_LOCAL=1` を検出すると終了コード 2 で拒否します）。
 
+### クロスターゲット用イメージ（`rust-armv5te`・ビルド引数による拡張）
+
+既定の `rust` イメージ（`remote-check/Dockerfile`）は軽量なまま維持しています。`armv5te-unknown-linux-gnueabi` のクロスコンパイルおよび `qemu-arm`（ユーザーモードエミュレーション）によるテスト実行が必要なリポジトリでは、専用の `rust-armv5te` イメージ（`remote-check/images/rust-armv5te/Dockerfile`）を `.heavy-queue/remote-check.toml` で選択できます。
+
+```toml
+command = "cargo test --target armv5te-unknown-linux-gnueabi"
+image = "rust-armv5te"
+```
+
+`rust-armv5te` イメージには次が組み込まれています（コンテナは通常と同じ `--cap-drop ALL`・`no-new-privileges`・非 root ユーザーで実行されます）。
+
+- `gcc-arm-linux-gnueabi`・`libc6-dev-armel-cross`（リンカ `arm-linux-gnueabi-gcc` と armel クロス C ライブラリ）
+- `qemu-user`（`qemu-arm`）
+- Rust ターゲット `armv5te-unknown-linux-gnueabi`
+- 環境変数 `CARGO_TARGET_ARMV5TE_UNKNOWN_LINUX_GNUEABI_LINKER=arm-linux-gnueabi-gcc`・`CARGO_TARGET_ARMV5TE_UNKNOWN_LINUX_GNUEABI_RUNNER=qemu-arm`・`QEMU_LD_PREFIX=/usr/arm-linux-gnueabi`
+
+その他のターゲットや追加パッケージを既定の `rust` イメージへ一時的に組み込みたい場合は、`image.sh build`・`heavy-queue-remote-check`（または `HQRC_IMAGE` への解決）・`image.sh clean` で同じビルド引数用環境変数を指定します（タグのハッシュに自動で反映され、`image.sh clean` は既定の `rust` タグと指定中のカスタムタグの両方を保持します）。恒久的に使う構成は `rust-armv5te` のように `remote-check/images/<名前>/Dockerfile` として定義してください。
+
+```sh
+export HQRC_EXTRA_APT_PACKAGES="gcc-arm-linux-gnueabi libc6-dev-armel-cross qemu-user"
+export HQRC_RUST_TARGETS="armv5te-unknown-linux-gnueabi"
+~/.local/lib/heavy-queue-remote-check/image.sh build
+# 実行時も同じ環境変数（または HQRC_IMAGE="$(~/.local/lib/heavy-queue-remote-check/image-ref.sh rust)"）を指定する
+heavy-queue-remote-check
+```
+
 ### 枠の配分と `~/.config/heavy-queue-remote-check/repos`
 
 共有列（`~/.cache/heavy-queue-remote-check/queue`）の判定役は、`origin` の `<owner>/<repo>` ごとに公平に枠を配分します。`origin` は `https://github.com/<owner>/<repo>[.git]`・`git@github.com:<owner>/<repo>[.git]` に加え、`~/.ssh/config` の Host 別名が `ssh -G` で `github.com` に解決される場合も認識します。
