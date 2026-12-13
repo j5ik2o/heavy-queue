@@ -152,7 +152,8 @@ rm "$tmp/config/repos"
 
 # A name under images/ is an image this tool builds; any other name is refused.
 copy="$tmp/copy"; cp -R "$here" "$copy"; mkdir -p "$copy/images/demo"; echo 'FROM scratch' > "$copy/images/demo/Dockerfile"
-demo="heavy-queue-remote-check:demo-$(shasum -a 256 < "$copy/images/demo/Dockerfile" | cut -c1-12)"
+demo_hash="$(if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$copy/images/demo/Dockerfile"; else shasum -a 256 < "$copy/images/demo/Dockerfile"; fi | cut -c1-12)"
+demo="heavy-queue-remote-check:demo-$demo_hash"
 setting 'command = "true"' 'image = "demo"'
 RUN_ENTRY="$copy/heavy-queue-remote-check" run "image picks an image under images/" 0 "$demo 4 6 --runner example.other"
 for bad in 'image = "Demo/../x"' 'image = "nope"'; do

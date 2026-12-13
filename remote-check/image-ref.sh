@@ -7,12 +7,20 @@ set -euo pipefail
 here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
 label=heavy-queue-remote-check
 
+sha256_short() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | cut -c1-12
+  else
+    shasum -a 256 | cut -c1-12
+  fi
+}
+
 ref() {
   case "$1" in
-    fraktor-rs) echo "$label:$(cat "$here/Dockerfile" "$here/inner.sh" | shasum -a 256 | cut -c1-12)" ;;
+    fraktor-rs) echo "$label:$(cat "$here/Dockerfile" "$here/inner.sh" | sha256_short)" ;;
     *)
       [[ "$1" =~ ^[a-z0-9][a-z0-9-]*$ ]] && [ -f "$here/images/$1/Dockerfile" ] || return 1
-      echo "$label:$1-$(shasum -a 256 < "$here/images/$1/Dockerfile" | cut -c1-12)" ;;
+      echo "$label:$1-$(sha256_short < "$here/images/$1/Dockerfile")" ;;
   esac
 }
 

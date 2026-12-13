@@ -160,8 +160,8 @@ printf 'MemAvailable:   33554432 kB\n' > "$tmp/host/meminfo"
 entry "the quint heap reaches the container" 0 HQRC_QUINT_HEAP_MIB=8192 -- "HQRC_QUINT_HEAP_MIB=8192"
 entry "no quint heap, none in the container" 0 -- "!HQRC_QUINT_HEAP_MIB"
 entry "a quint heap that is not a number: rc=2, no container" 2 HQRC_QUINT_HEAP_MIB='8192;x' -- "!--memory"
-entry "rootful Docker: the kache ACL names uid 1001" 0 -- "u:1001:rwx" "!u:232072"
-entry "rootless Docker: the kache ACL names runner's uid on the host (subuid start + 1000)" 0 FAKE_ROOTLESS=1 -- "u:232072:rwx" "d:u:232072:rwx" "!u:1001:"
+entry "rootful Docker: the kache ACL names uid 1001" 0 -- ",u:1001:rwx" "!u:232072"
+entry "rootless Docker: the kache ACL names runner's uid on the host (subuid start + 1000)" 0 FAKE_ROOTLESS=1 -- ",u:232072:rwx" ",d:u:232072:rwx" "!,u:1001:"
 entry "no --cpuset-cpus on any host" 0 HQRC_HOST_MODE=dedicated -- "!--cpuset" "!--device-"
 
 # --- The quint command reads the heap the host gives, and the Mac's when it has none ---

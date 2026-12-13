@@ -38,8 +38,16 @@ class RollbackTest(unittest.TestCase):
         launchctl.write_text('#!/bin/sh\necho "$*" >> "$LAUNCHCTL_LOG"\n'
                              '[ "$1" = bootstrap ] && [ -n "${LAUNCHCTL_FAIL:-}" ] && exit 5\nexit 0\n')
         launchctl.chmod(0o755)
+        if shutil.which("plutil") is None:
+            plutil = stubs / "plutil"
+            plutil.write_text("#!/bin/sh\nexit 0\n")
+            plutil.chmod(0o755)
         self.launchctl_log = self.workspace / "launchctl.log"
-        self.stub_env = {"PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}", "LAUNCHCTL_LOG": str(self.launchctl_log)}
+        self.stub_env = {
+            "HEAVY_QUEUE_OS": "Darwin",
+            "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+            "LAUNCHCTL_LOG": str(self.launchctl_log),
+        }
 
     def build(self, version: str) -> None:
         decider = self.checkout / "target/release/heavy-queue-decider"

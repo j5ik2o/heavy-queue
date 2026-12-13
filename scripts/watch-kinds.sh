@@ -11,7 +11,13 @@
 set -uo pipefail
 duration=${1:-3600} interval=${2:-5} min_apalache=${3:-0}
 queue="${HEAVY_QUEUE_DIR:-$HOME/.cache/fraktor-rs/check-pr-queue}"
-num_files() { sysctl -n kern.num_files 2>/dev/null || echo -1; }
+num_files() {
+  if [ -r /proc/sys/fs/file-nr ]; then
+    awk '{print $1}' /proc/sys/fs/file-nr
+  else
+    sysctl -n kern.num_files 2>/dev/null || echo -1
+  fi
+}
 printf 'time\tlean\tapalache\tkern.num_files\n'
 max_lean=0 max_apalache=0 max_files=0
 seen_lean=" " seen_apalache=" "

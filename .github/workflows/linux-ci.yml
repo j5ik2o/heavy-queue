@@ -1,0 +1,41 @@
+name: Linux CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings -A clippy::too_many_arguments
+
+      - name: Rust tests
+        run: cargo test
+
+      - name: Build release decider
+        run: cargo build --release --bin heavy-queue-decider
+
+      - name: Python and install/rollback tests
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+
+      - name: Remote-check shell tests
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          HEAVY_QUEUE_BIN="$tmp/bin" HEAVY_QUEUE_LIB="$tmp/lib" HEAVY_QUEUE_SYSTEMD_DIR="$tmp/systemd" \
+            bash scripts/install.sh --no-service
+          export PATH="$tmp/bin:$PATH"
+          for t in remote-check/tests/test_*.sh; do
+            echo "=== $t ==="
+            bash "$t"
+          done

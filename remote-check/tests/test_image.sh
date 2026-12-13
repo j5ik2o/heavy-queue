@@ -40,7 +40,8 @@ expect() { # name pattern... (a leading ! means absent)
   if [ $ok = 1 ]; then echo "ok   $name"; else echo "FAIL $name"; echo "$log" | sed 's/^/     /'; fails=$((fails + 1)); fi
 }
 
-[ "$fraktor" = "heavy-queue-remote-check:$(cat "$here/Dockerfile" "$here/inner.sh" | shasum -a 256 | cut -c1-12)" ] \
+fraktor_hash="$(cat "$here/Dockerfile" "$here/inner.sh" | if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -c1-12)"
+[ "$fraktor" = "heavy-queue-remote-check:$fraktor_hash" ] \
   && echo "ok   fraktor-rs keeps the tag of Dockerfile + inner.sh" || { echo "FAIL fraktor-rs tag $fraktor"; fails=$((fails + 1)); }
 
 run build
