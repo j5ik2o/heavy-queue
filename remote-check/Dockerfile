@@ -8,6 +8,7 @@ ARG RUSTUP_INIT_SHA256_ARM64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0
 ARG RUSTUP_INIT_SHA256_AMD64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 ARG RUST_STABLE=1.100.1
 ARG RUST_TARGETS=""
+ARG EXTRA_APT_PACKAGES=""
 ARG NODE_VERSION=22.12.0
 ARG UV_VERSION=0.8.0
 ARG KACHE_VERSION=2.5.1
@@ -24,6 +25,7 @@ RUN . /etc/heavy-queue-remote-check-arch \
  && apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git jq unzip xz-utils zstd zip file \
       build-essential pkg-config libssl-dev python3 python3-venv \
+      ${EXTRA_APT_PACKAGES} \
  && rm -rf /var/lib/apt/lists/* \
  && curl -fsSL https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node}.tar.xz | tar xJ -C /usr/local --strip-components=1 \
  && curl -fsSL https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${triple}-unknown-linux-gnu.tar.gz | tar xz -C /usr/local/bin --strip-components=1 \

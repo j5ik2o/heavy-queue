@@ -19,6 +19,12 @@ images="$("$here/image-ref.sh" --all)"
 keep="$(echo "$images" | awk '{print $2}' | tr '\n' ' ')"
 days="${HQRC_BUILD_CACHE_DAYS:-7}"
 [[ "$days" =~ ^[0-9]+$ ]] || { echo "HQRC_BUILD_CACHE_DAYS must be a number of days" >&2; exit 2; }
+extra_apt="${HQRC_EXTRA_APT_PACKAGES:-}"
+rust_targets="${HQRC_RUST_TARGETS:-}"
+extra_apt_re='^[a-zA-Z0-9.+_:@ -]*$'
+rust_targets_re='^[a-zA-Z0-9._ -]*$'
+[[ "$extra_apt" =~ $extra_apt_re ]] || { echo "HQRC_EXTRA_APT_PACKAGES contains invalid characters" >&2; exit 2; }
+[[ "$rust_targets" =~ $rust_targets_re ]] || { echo "HQRC_RUST_TARGETS contains invalid characters" >&2; exit 2; }
 hosts=("$@")
 if [ "${#hosts[@]}" -eq 0 ]; then
   while read -r h _; do hosts+=("$h"); done < <(grep -Ev '^[[:space:]]*(#|$)' "$config_dir/hosts")
@@ -31,13 +37,20 @@ for h in "${hosts[@]}"; do
     build)
       while read -r name ref; do
         echo "-- $name $ref"
-        if [ "$name" = rust ]; then ctx=(-C "$here" Dockerfile inner.sh); else ctx=(-C "$here/images/$name" .); fi
+        build_args=""
+        if [ "$name" = rust ]; then
+          ctx=(-C "$here" Dockerfile inner.sh)
+          [ -n "$extra_apt" ] && build_args="$build_args --build-arg EXTRA_APT_PACKAGES='$extra_apt'"
+          [ -n "$rust_targets" ] && build_args="$build_args --build-arg RUST_TARGETS='$rust_targets'"
+        else
+          ctx=(-C "$here/images/$name" .)
+        fi
         tar -cf - "${ctx[@]}" | ssh "${ssh_opts[@]}" "$h" "
           set -e; ctx=\$(mktemp -d); trap 'rm -rf \$ctx' EXIT; tar -C \$ctx -xf -
           docker buildx inspect $label >/dev/null 2>&1 || docker buildx create --name $label --driver docker-container \
             --driver-opt network=host --buildkitd-flags '--allow-insecure-entitlement network.host' >/dev/null
           docker buildx build --builder $label --allow network.host --network host --load \
-            --label $label=1 -t $ref \$ctx
+            --label $label=1 $build_args -t $ref \$ctx
           docker image inspect $ref --format '{{.Id}} {{.Size}}'"
       done <<< "$images" ;;
     inventory)
