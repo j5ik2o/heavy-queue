@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Watch the queue for the first hour after the cutover (元帥 msg_c490a8f5d712): every INTERVAL
+# Watch the queue after the cutover: every INTERVAL
 # seconds, count the started tickets of each kind in the queue directory and read
 # kern.num_files, as one line of a TSV; at the end, print the most of each kind at once, how many
 # tickets of each kind started while it watched (by ticket name), and the highest kern.num_files.
-# It keeps watching past the seconds until at least MIN_APALACHE apalache tickets have started
-# (元帥 msg_6fb955dff955: at least 3). It reads files and sysctl only (no ps, no lsof) and changes nothing.
+# It keeps watching past the seconds until at least MIN_APALACHE apalache tickets have started.
+# It reads files and sysctl only (no ps, no lsof) and changes nothing.
 # Usage: scripts/watch-kinds.sh [seconds (3600)] [interval (5)] [MIN_APALACHE (0)] > watch.tsv
-#   HEAVY_QUEUE_DIR picks the queue (default ~/.cache/fraktor-rs/check-pr-queue).
+#   HEAVY_QUEUE_DIR picks the queue (default ~/.cache/heavy-queue/queue).
 # Exit 1 when a kind ever had two started tickets at once.
 set -uo pipefail
 duration=${1:-3600} interval=${2:-5} min_apalache=${3:-0}
-queue="${HEAVY_QUEUE_DIR:-$HOME/.cache/fraktor-rs/check-pr-queue}"
+queue="${HEAVY_QUEUE_DIR:-$HOME/.cache/heavy-queue/queue}"
 num_files() { sysctl -n kern.num_files 2>/dev/null || echo -1; }
 printf 'time\tlean\tapalache\tkern.num_files\n'
 max_lean=0 max_apalache=0 max_files=0

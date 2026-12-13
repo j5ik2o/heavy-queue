@@ -40,7 +40,7 @@ MUTANTS = [
     ("M8", "repository load ignored",
      [("        running_in_repo(tickets, machine, repo)\n    } else {\n        running_others_in_repo(tickets, machine, repo)\n    }\n}",
        "        0\n    } else {\n        0\n    }\n}")], None),
-    ("D1", "the last tier counts the repository's priority tickets too (the rule before msg_b61c9b41b546)",
+    ("D1", "the last tier counts the repository's priority tickets too (previous rule)",
      [("        running_others_in_repo(tickets, machine, repo)\n    }\n}", "        running_in_repo(tickets, machine, repo)\n    }\n}")], None),
     ("D2", "the priority tier counts only the repository's tickets that are not priority tickets",
      [("    } else if level == TIER_PRIORITY {\n        running_in_repo(tickets, machine, repo)",

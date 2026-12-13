@@ -2,7 +2,11 @@
 //! resident decider that applies it to the queue's files.
 
 // `decide` keeps the `match` and `while` shapes that Aeneas translates.
-#[allow(clippy::single_match, clippy::collapsible_match, clippy::collapsible_if)]
+#[allow(
+    clippy::single_match,
+    clippy::collapsible_match,
+    clippy::collapsible_if
+)]
 pub mod decide;
 pub mod decider;
 pub mod io;

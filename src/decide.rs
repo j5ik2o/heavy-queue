@@ -208,7 +208,13 @@ pub fn sought(level: usize, aged_only: bool) -> bool {
 }
 
 /// Whether a sought ticket waits with room, ahead of the first exclusive ticket.
-pub fn waiting(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usize, aged_only: bool) -> bool {
+pub fn waiting(
+    tickets: &[Ticket],
+    machine: usize,
+    now: Option<u64>,
+    running: usize,
+    aged_only: bool,
+) -> bool {
     let mut position = 0;
     while position < tickets.len() {
         let ticket = &tickets[position];
@@ -229,7 +235,11 @@ pub fn waiting(tickets: &[Ticket], machine: usize, now: Option<u64>, running: us
 /// one slot, a priority ticket does not start right after a priority start while a ticket that
 /// waited AGED_TICKS waits: the two take turns.
 pub fn priority_allowed(
-    machine: usize, running: usize, others_running: usize, last_priority: bool, others_waiting: bool,
+    machine: usize,
+    running: usize,
+    others_running: usize,
+    last_priority: bool,
+    others_waiting: bool,
     aged_waiting: bool,
 ) -> bool {
     if machine >= 2 {
@@ -251,7 +261,7 @@ pub fn eligible(level: usize, allowed: bool) -> bool {
 /// What the order compares inside a tier. The aged tier goes by queue order alone, so that no aged
 /// ticket waits forever. The priority tier compares the repository's running tickets; the last tier
 /// only those that are not priority tickets, so a repository's own priority tickets do not hold
-/// back its other tickets (元帥 msg_b61c9b41b546).
+/// back its other tickets.
 pub fn load(tickets: &[Ticket], machine: usize, level: usize, repo: usize) -> usize {
     if level == TIER_AGED {
         0
@@ -264,7 +274,13 @@ pub fn load(tickets: &[Ticket], machine: usize, level: usize, repo: usize) -> us
 
 /// The candidate with the least (tier, load, position). Priority tickets are candidates only
 /// when `allowed`, and a ticket whose kind runs never is.
-pub fn chosen(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usize, allowed: bool) -> Option<usize> {
+pub fn chosen(
+    tickets: &[Ticket],
+    machine: usize,
+    now: Option<u64>,
+    running: usize,
+    allowed: bool,
+) -> Option<usize> {
     let mut best: Option<usize> = None;
     let mut best_tier = 0;
     let mut best_load = 0;
@@ -282,7 +298,9 @@ pub fn chosen(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usi
                         let count = load(tickets, machine, level, repo);
                         let better = match best {
                             None => true,
-                            Some(_) => level < best_tier || (level == best_tier && count < best_load),
+                            Some(_) => {
+                                level < best_tier || (level == best_tier && count < best_load)
+                            }
                         };
                         if better {
                             best = Some(position);
@@ -301,7 +319,13 @@ pub fn chosen(tickets: &[Ticket], machine: usize, now: Option<u64>, running: usi
 
 /// Whether `tickets[index]` may start now under the machine-wide limit `machine`.
 /// `last_priority` is whether the decider's last start was a priority ticket.
-pub fn may_start(tickets: &[Ticket], index: usize, machine: usize, now: Option<u64>, last_priority: bool) -> bool {
+pub fn may_start(
+    tickets: &[Ticket],
+    index: usize,
+    machine: usize,
+    now: Option<u64>,
+    last_priority: bool,
+) -> bool {
     let own = &tickets[index];
     if own.exclusive {
         return index == 0;
@@ -315,8 +339,14 @@ pub fn may_start(tickets: &[Ticket], index: usize, machine: usize, now: Option<u
             }
             let others = waiting(tickets, machine, now, running, false);
             let aged = waiting(tickets, machine, now, running, true);
-            let allowed =
-                priority_allowed(machine, running, others_running(tickets, machine), last_priority, others, aged);
+            let allowed = priority_allowed(
+                machine,
+                running,
+                others_running(tickets, machine),
+                last_priority,
+                others,
+                aged,
+            );
             match chosen(tickets, machine, now, running, allowed) {
                 Some(position) => position == index,
                 None => false,

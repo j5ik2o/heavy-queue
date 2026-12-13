@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds, lists or removes this tool's images, build cache and volumes on the Spark
+# Builds, lists or removes this tool's images, build cache and volumes on the remote
 # hosts. Only things this tool made are touched: the image repository
 # heavy-queue-remote-check, the buildx builder of the same name (its cache only),
 # and the volumes labelled heavy-queue-remote-check.
@@ -31,7 +31,7 @@ for h in "${hosts[@]}"; do
     build)
       while read -r name ref; do
         echo "-- $name $ref"
-        if [ "$name" = fraktor-rs ]; then ctx=(-C "$here" Dockerfile inner.sh); else ctx=(-C "$here/images/$name" .); fi
+        if [ "$name" = rust ]; then ctx=(-C "$here" Dockerfile inner.sh); else ctx=(-C "$here/images/$name" .); fi
         tar -cf - "${ctx[@]}" | ssh "${ssh_opts[@]}" "$h" "
           set -e; ctx=\$(mktemp -d); trap 'rm -rf \$ctx' EXIT; tar -C \$ctx -xf -
           docker buildx inspect $label >/dev/null 2>&1 || docker buildx create --name $label --driver docker-container \
@@ -61,7 +61,9 @@ for h in "${hosts[@]}"; do
         docker buildx inspect $label >/dev/null 2>&1 && docker buildx prune --builder $label -af --filter until=$((days * 24))h >/dev/null || true
         if [ '$action' = purge ]; then
           docker buildx inspect $label >/dev/null 2>&1 && docker buildx rm $label || true
-          docker volume ls -q --filter label=$label | xargs -r docker volume rm
+          for v in \$(docker volume ls -q --filter label=$label); do
+            docker volume rm \"\$v\"
+          done
           rm -rf ~/.cache/heavy-queue-remote-check
         fi" ;;
     *) echo "unknown action $action" >&2; exit 2 ;;

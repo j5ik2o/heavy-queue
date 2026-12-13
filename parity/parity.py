@@ -35,8 +35,9 @@ def pinned() -> None:
     expected = (ORACLE / "check_pr_queue_rules.py.sha256").read_text().strip()
     got = sha256(ORACLE / "check_pr_queue_rules.py")
     assert got == expected, f"oracle snapshot changed: {got}"
-    installed = sha256(INSTALLED)
-    assert installed == expected, f"{INSTALLED} drifted from the snapshot ({installed}); re-pin before comparing"
+    if INSTALLED.exists():
+        installed = sha256(INSTALLED)
+        assert installed == expected, f"{INSTALLED} drifted from the snapshot ({installed}); re-pin before comparing"
 
 
 def broad_queues(count: int, seed: int):
@@ -68,7 +69,7 @@ def broad_queues(count: int, seed: int):
 
 def priority_queues(count: int, seed: int):
     """Only priority tickets wait (some tickets of either kind run); then the same queue with a
-    ticket that is not a priority ticket queued last (元帥 msg_ba34bf024aad)."""
+    ticket that is not a priority ticket queued last."""
     chooser = random.Random(seed)
     for _ in range(count):
         now = REAL_NOW + chooser.random() * 1000

@@ -34,7 +34,7 @@ github_path() { # <origin> <resolved hostname>
 }
 
 # owner/repo as heavy-queue names the repository of a ticket, from github_path's output; the
-# key of a limit in repos and, with "." for "/", of the names on Spark.
+# key of a limit in repos and, with "." for "/", of the volume names on remote hosts.
 repo_name_of() { # <path on GitHub>
   printf '%s' "$1" | sed 's|/*$||; s|\.git$||' | tr 'A-Z' 'a-z'
 }

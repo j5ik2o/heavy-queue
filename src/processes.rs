@@ -16,7 +16,11 @@ pub type Process = (i64, String, Option<f64>);
 /// ps etime, [[dd-]hh:]mm:ss.
 pub fn elapsed_seconds(raw: &str) -> Option<f64> {
     let (days, clock) = raw.rsplit_once('-').unwrap_or(("", raw));
-    let digits = |s: &str| (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u64>().ok()).flatten();
+    let digits = |s: &str| {
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<u64>().ok())
+            .flatten()
+    };
     let whole_days = if days.is_empty() { 0 } else { digits(days)? };
     let parts: Vec<u64> = clock.split(':').map(digits).collect::<Option<_>>()?;
     if !(2..=3).contains(&parts.len()) {
@@ -44,12 +48,16 @@ fn split_fields(line: &str) -> Option<[&str; 4]> {
 pub fn parse_processes(listing: &str) -> BTreeMap<i64, Process> {
     let mut table = BTreeMap::new();
     for line in listing.lines() {
-        let Some([pid, parent, etime, command]) = split_fields(line) else { continue };
+        let Some([pid, parent, etime, command]) = split_fields(line) else {
+            continue;
+        };
         let ascii = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
         if !ascii(pid) || !ascii(parent) {
             continue;
         }
-        let (Ok(pid), Ok(parent)) = (pid.parse::<i64>(), parent.parse::<i64>()) else { continue };
+        let (Ok(pid), Ok(parent)) = (pid.parse::<i64>(), parent.parse::<i64>()) else {
+            continue;
+        };
         let command = command.trim();
         let bare = command.strip_prefix('(').unwrap_or(command);
         let bare = bare.strip_suffix(')').unwrap_or(bare);
@@ -79,20 +87,30 @@ pub fn command_starts(table: &BTreeMap<i64, Process>, now: f64) -> HashMap<i64, 
         }
         let began = elapsed.map(|e| now - e);
         let known = starts.get(parent).copied().unwrap_or(began);
-        starts.insert(*parent, match (began, known) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            _ => None,
-        });
+        starts.insert(
+            *parent,
+            match (began, known) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                _ => None,
+            },
+        );
     }
     starts
 }
 
 /// An older copy writes no marker, so its ticket counts as started while its owner runs a child.
-pub fn with_running_owners(tickets: Vec<TicketFile>, starts: &HashMap<i64, Option<f64>>) -> Vec<TicketFile> {
+pub fn with_running_owners(
+    tickets: Vec<TicketFile>,
+    starts: &HashMap<i64, Option<f64>>,
+) -> Vec<TicketFile> {
     tickets
         .into_iter()
         .map(|t| match starts.get(&t.pid) {
-            Some(began) if t.repo.is_none() && !t.started => TicketFile { started: true, began: *began, ..t },
+            Some(began) if t.repo.is_none() && !t.started => TicketFile {
+                started: true,
+                began: *began,
+                ..t
+            },
             _ => t,
         })
         .collect()
@@ -100,7 +118,11 @@ pub fn with_running_owners(tickets: Vec<TicketFile>, starts: &HashMap<i64, Optio
 
 /// The outermost cargo/rustc pids that no ticket owner started.
 pub fn unqueued(table: &BTreeMap<i64, Process>, owners: &HashSet<i64>) -> Vec<i64> {
-    let heavy = |pid: i64| table.get(&pid).is_some_and(|p| UNQUEUED_NAMES.contains(&p.1.as_str()));
+    let heavy = |pid: i64| {
+        table
+            .get(&pid)
+            .is_some_and(|p| UNQUEUED_NAMES.contains(&p.1.as_str()))
+    };
     let mut found = Vec::new();
     for (&pid, process) in table {
         if !heavy(pid) || heavy(process.0) {
@@ -126,7 +148,11 @@ pub fn working_directory(pid: i64) -> String {
         .args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
         .output()
         .ok()
-        .and_then(|out| String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix('n').map(String::from)))
+        .and_then(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .find_map(|l| l.strip_prefix('n').map(String::from))
+        })
         .unwrap_or_else(|| "?".into())
 }
 
@@ -136,7 +162,9 @@ mod tests {
 
     #[test]
     fn ps_lines_read_as_python_reads_them() {
-        let table = parse_processes("  10     1  01-02:03:04 /usr/bin/cargo\n 11 10 05:06 (rustc)\n12 x 00:01 ps\n");
+        let table = parse_processes(
+            "  10     1  01-02:03:04 /usr/bin/cargo\n 11 10 05:06 (rustc)\n12 x 00:01 ps\n",
+        );
         assert_eq!(table[&10], (1, "cargo".into(), Some(93784.0)));
         assert_eq!(table[&11], (10, "rustc".into(), Some(306.0)));
         assert!(!table.contains_key(&12));
@@ -146,9 +174,21 @@ mod tests {
 
     fn ticket(pid: i64, repo: Option<&str>) -> TicketFile {
         TicketFile {
-            name: format!("{pid}.ticket"), pid, worktree: "/w".into(), enqueued: 0.0, exclusive: false,
-            requested: None, legacy: repo.is_none(), started: false, repo: repo.map(String::from), kind: None, began: None,
-            priority: None, ages: false, decider: false, confirms: false,
+            name: format!("{pid}.ticket"),
+            pid,
+            worktree: "/w".into(),
+            enqueued: 0.0,
+            exclusive: false,
+            requested: None,
+            legacy: repo.is_none(),
+            started: false,
+            repo: repo.map(String::from),
+            kind: None,
+            began: None,
+            priority: None,
+            ages: false,
+            decider: false,
+            confirms: false,
         }
     }
 

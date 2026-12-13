@@ -25,7 +25,9 @@ fn running(tickets: &[heavy_queue::tickets::TicketFile], machine: usize) -> usiz
         .iter()
         .enumerate()
         .filter(|(p, t)| {
-            let limit = t.requested.map_or(machine, |r| (r.max(0) as usize).min(machine));
+            let limit = t
+                .requested
+                .map_or(machine, |r| (r.max(0) as usize).min(machine));
             t.started || (t.repo.is_none() && *p < limit)
         })
         .count()
@@ -41,7 +43,10 @@ fn a_pass_leaves_no_decider_ticket_chosen_and_starts_nothing_past_the_limit() {
         let config = dir.join("slots");
         let machine = 1 + rng.below(4) as usize;
         std::fs::write(&config, format!("{machine}\n")).unwrap();
-        let queue = Queue { dir: dir.clone(), config };
+        let queue = Queue {
+            dir: dir.clone(),
+            config,
+        };
         let mut held: Vec<File> = Vec::new();
         let now = now_seconds();
         for number in 0..1 + rng.below(8) {
@@ -67,28 +72,71 @@ fn a_pass_leaves_no_decider_ticket_chosen_and_starts_nothing_past_the_limit() {
         }
         let before = live_tickets(&dir);
         // The boundary keeps the premise of the starvation argument: no kind ticket is a priority one.
-        assert!(before.iter().all(|t| t.kind.is_none() || t.priority.is_none()), "round {round}: a kind ticket kept its priority");
+        assert!(
+            before
+                .iter()
+                .all(|t| t.kind.is_none() || t.priority.is_none()),
+            "round {round}: a kind ticket kept its priority"
+        );
         let pass = Decider::default().pass(&queue).unwrap();
         let after = live_tickets(&dir);
-        let decided = decisions(&after, machine, now_seconds(), &HashSet::new(), heavy_queue::decider::last_priority(&queue));
+        let decided = decisions(
+            &after,
+            machine,
+            now_seconds(),
+            &HashSet::new(),
+            heavy_queue::decider::last_priority(&queue),
+        );
         for (t, starts) in after.iter().zip(&decided) {
-            assert!(!(t.decider && !t.started && *starts), "round {round}: {} left chosen without a marker", t.name);
+            assert!(
+                !(t.decider && !t.started && *starts),
+                "round {round}: {} left chosen without a marker",
+                t.name
+            );
         }
-        let fair_grants = pass.granted.iter().filter(|g| after.iter().any(|t| &&t.name == g && !t.exclusive)).count();
+        let fair_grants = pass
+            .granted
+            .iter()
+            .filter(|g| after.iter().any(|t| &&t.name == g && !t.exclusive))
+            .count();
         if fair_grants > 0 {
-            assert!(running(&after, machine) <= running(&before, machine).max(machine), "round {round}: past the limit");
+            assert!(
+                running(&after, machine) <= running(&before, machine).max(machine),
+                "round {round}: past the limit"
+            );
         }
         for kind in ["lean", "apalache"] {
             let fair_of_kind = |ts: &[heavy_queue::tickets::TicketFile]| {
-                ts.iter().enumerate().filter(|(p, t)| {
-                    let limit = t.requested.map_or(machine, |r| (r.max(0) as usize).min(machine));
-                    t.kind.as_deref() == Some(kind) && (t.started || (t.repo.is_none() && *p < limit))
-                }).count()
+                ts.iter()
+                    .enumerate()
+                    .filter(|(p, t)| {
+                        let limit = t
+                            .requested
+                            .map_or(machine, |r| (r.max(0) as usize).min(machine));
+                        t.kind.as_deref() == Some(kind)
+                            && (t.started || (t.repo.is_none() && *p < limit))
+                    })
+                    .count()
             };
-            let granted = pass.granted.iter().filter(|g| after.iter().any(|t| &&t.name == g && !t.exclusive && t.kind.as_deref() == Some(kind))).count();
-            assert!(granted <= 1, "round {round}: {granted} tickets of {kind} started in one pass");
+            let granted = pass
+                .granted
+                .iter()
+                .filter(|g| {
+                    after
+                        .iter()
+                        .any(|t| &&t.name == g && !t.exclusive && t.kind.as_deref() == Some(kind))
+                })
+                .count();
+            assert!(
+                granted <= 1,
+                "round {round}: {granted} tickets of {kind} started in one pass"
+            );
             if granted == 1 {
-                assert_eq!(fair_of_kind(&before), 0, "round {round}: a {kind} ticket started while one ran");
+                assert_eq!(
+                    fair_of_kind(&before),
+                    0,
+                    "round {round}: a {kind} ticket started while one ran"
+                );
             }
         }
         drop(held);

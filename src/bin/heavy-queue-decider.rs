@@ -16,8 +16,14 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("run") => {
-            let idle = args.iter().position(|a| a == "--idle-exit").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
-            let mode = idle.map_or(decider::Mode::Resident, |s| decider::Mode::OnDemand { idle: Duration::from_secs(s) });
+            let idle = args
+                .iter()
+                .position(|a| a == "--idle-exit")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|s| s.parse().ok());
+            let mode = idle.map_or(decider::Mode::Resident, |s| decider::Mode::OnDemand {
+                idle: Duration::from_secs(s),
+            });
             if let Err(e) = decider::run(&queue, mode) {
                 eprintln!("heavy-queue-decider: {e}");
                 std::process::exit(1);

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Tests of kache two-tier separated cache, other-repo non-interference,
-# KACHE_DISABLED kill-switch propagation, and inner.sh --core-only handling.
+# KACHE_DISABLED kill-switch propagation, and inner.sh kache setup.
 # Usage: bash remote-check/tests/test_kache.sh
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -63,40 +63,40 @@ assert_file() { # name file expected_patterns... (!pat = must not match)
   fi
 }
 
-# --- 1. spark-entry.sh: fraktor-rs path (L1 RW + L2 RO when CI cache exists) ---
+# --- 1. spark-entry.sh: default image path (L1 RW + L2 RO when remote cache exists) ---
 home1="$tmp/home1"
-mkdir -p "$home1/.cache/fraktor-kache-remote"
+mkdir -p "$home1/.cache/heavy-queue-kache-remote"
 args1="$tmp/docker1.args"
 PATH="$tmp/bin:$PATH" HOME="$home1" HQRC_MEMINFO="$meminfo" FAKE_DOCKER_ARGS="$args1" HQRC_KACHE_DISABLED="" \
   bash "$here/spark-entry.sh" 1 no 6 6 8 3600 heavy-queue-remote-check:test 4 6 -- https://github.com/example/repo base head </dev/null >/dev/null 2>&1
-assert_file "spark-entry fraktor-rs mounts L1 RW and L2 RO (never L2 RW)" "$args1" \
-  "$home1/.cache/fraktor-hqrc-kache:/var/cache/hqrc-kache:rw" \
+assert_file "spark-entry mounts L1 RW and L2 RO (never L2 RW)" "$args1" \
+  "$home1/.cache/heavy-queue-kache:/var/cache/hqrc-kache:rw" \
   "HQRC_KACHE_LOCAL_MOUNT=/var/cache/hqrc-kache" \
-  "$home1/.cache/fraktor-kache-remote:/var/cache/kache-remote:ro" \
+  "$home1/.cache/heavy-queue-kache-remote:/var/cache/kache-remote:ro" \
   "KACHE_REMOTE_MOUNT=/var/cache/kache-remote" \
   "KACHE_REMOTE_READONLY=1" \
-  "!fraktor-kache-remote:/var/cache/kache-remote:rw" \
+  "!heavy-queue-kache-remote:/var/cache/kache-remote:rw" \
   "!KACHE_DISABLED="
 
-# --- 2. spark-entry.sh: fraktor-rs path (L1 only when CI cache absent) ---
+# --- 2. spark-entry.sh: default image path (L1 only when remote cache absent) ---
 home2="$tmp/home2"
 mkdir -p "$home2/.cache"
 args2="$tmp/docker2.args"
 PATH="$tmp/bin:$PATH" HOME="$home2" HQRC_MEMINFO="$meminfo" FAKE_DOCKER_ARGS="$args2" HQRC_KACHE_DISABLED="" \
   bash "$here/spark-entry.sh" 1 no 6 6 8 3600 heavy-queue-remote-check:test 4 6 -- https://github.com/example/repo base head </dev/null >/dev/null 2>&1
-assert_file "spark-entry fraktor-rs mounts L1 only when CI cache absent" "$args2" \
-  "$home2/.cache/fraktor-hqrc-kache:/var/cache/hqrc-kache:rw" \
+assert_file "spark-entry mounts L1 only when remote cache absent" "$args2" \
+  "$home2/.cache/heavy-queue-kache:/var/cache/hqrc-kache:rw" \
   "HQRC_KACHE_LOCAL_MOUNT=/var/cache/hqrc-kache" \
-  "!fraktor-kache-remote" \
+  "!heavy-queue-kache-remote" \
   "!KACHE_REMOTE_MOUNT"
 
 # --- 3. Negative control: other repo (--runner) gets zero kache mounts or env ---
 args3="$tmp/docker3.args"
 PATH="$tmp/bin:$PATH" HOME="$home1" HQRC_MEMINFO="$meminfo" FAKE_DOCKER_ARGS="$args3" HQRC_KACHE_DISABLED="" \
-  bash "$here/spark-entry.sh" 1 no 6 6 8 3600 heavy-queue-remote-check:test 4 6 --runner ideo-plus.fraktory "echo runner" -- https://github.com/ideo-plus/fraktory base head "true" </dev/null >/dev/null 2>&1
-assert_file "negative control: --runner (fraktory) has no kache mounts or env" "$args3" \
-  "!fraktor-hqrc-kache" \
-  "!fraktor-kache-remote" \
+  bash "$here/spark-entry.sh" 1 no 6 6 8 3600 heavy-queue-remote-check:test 4 6 --runner example.beta "echo runner" -- https://github.com/example/beta base head "true" </dev/null >/dev/null 2>&1
+assert_file "negative control: --runner has no kache mounts or env" "$args3" \
+  "!heavy-queue-kache" \
+  "!heavy-queue-kache-remote" \
   "!HQRC_KACHE_" \
   "!KACHE_" \
   "!RUSTC_WRAPPER"
@@ -108,12 +108,12 @@ for val in 1 true TRUE; do
     bash "$here/spark-entry.sh" 1 no 6 6 8 3600 heavy-queue-remote-check:test 4 6 -- https://github.com/example/repo base head </dev/null >/dev/null 2>&1
   assert_file "negative control: spark-entry HQRC_KACHE_DISABLED=$val propagates and skips mounts" "$args_dis" \
     "KACHE_DISABLED=$val" \
-    "!fraktor-hqrc-kache" \
-    "!fraktor-kache-remote" \
+    "!heavy-queue-kache" \
+    "!heavy-queue-kache-remote" \
     "!KACHE_REMOTE_MOUNT"
 done
 
-# --- 5. inner.sh tests (L1+L2 RO config, --core-only, daemon stop, kill switch) ---
+# --- 5. inner.sh tests (L1+L2 RO config, daemon stop, kill switch) ---
 repo="$tmp/repo"
 git init -q -b main "$repo"
 mkdir -p "$repo/scripts"
@@ -144,7 +144,7 @@ git -C "$repo" bundle create -q "$bundle" HEAD~1..HEAD 2>/dev/null
 run_inner() { # tag extra_env... -- inner_args...
   local tag=$1; shift
   local ih="$tmp/ihome-$tag"
-  mkdir -p "$ih/pekko-v2.0.0"
+  mkdir -p "$ih"
   local klog="$tmp/kache-$tag.log"
   local kcfg="$tmp/kcfg-$tag.toml"
   local krun="$tmp/krun-$tag"
@@ -166,8 +166,8 @@ l2_dir="$tmp/l2"
 mkdir -p "$l1_dir" "$l2_dir"
 
 run_inner l1l2 "HQRC_KACHE_LOCAL_MOUNT=$l1_dir" "KACHE_REMOTE_MOUNT=$l2_dir" -- --all
-assert_file "inner.sh enables kache with L1 RW + L2 RO, passes --core-only" "$tmp/inner-l1l2.out" \
-  "CHECK_PR_ARGS=--core-only --all" \
+assert_file "inner.sh enables kache with L1 RW + L2 RO" "$tmp/inner-l1l2.out" \
+  "CHECK_PR_ARGS=--all" \
   "CHECK_PR_RUSTC_WRAPPER=$tmp/bin/kache" \
   "local_store = \"$l1_dir\"" \
   'local_max_size = "30GiB"' \
@@ -179,10 +179,9 @@ assert_file "inner.sh enables kache with L1 RW + L2 RO, passes --core-only" "$tm
   "heavy-queue-remote-check: exit 0"
 assert_file "inner.sh stops kache daemon after check_pr.sh" "$tmp/kache-l1l2.log" "kache daemon stop"
 
-run_inner core_dedup "HQRC_KACHE_LOCAL_MOUNT=$l1_dir" -- --core-only --all
-assert_file "inner.sh does not duplicate --core-only" "$tmp/inner-core_dedup.out" \
-  "CHECK_PR_ARGS=--core-only --all" \
-  "!--core-only --core-only" \
+run_inner l1only "HQRC_KACHE_LOCAL_MOUNT=$l1_dir" -- --all
+assert_file "inner.sh without L2 omits [cache.remote]" "$tmp/inner-l1only.out" \
+  "CHECK_PR_ARGS=--all" \
   "![cache.remote]"
 
 idx=0

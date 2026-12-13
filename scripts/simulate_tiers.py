@@ -51,11 +51,11 @@ def pass_new(tickets, machine, state, now=NOW, aged_order="per_repo"):
 
 
 def shape_0405() -> None:
-    print("== 04:05: limit 4, fraktor runs 1, two priority tickets, three other repositories")
+    print("== snapshot: limit 4, alpha runs 1, two priority tickets, three other repositories")
     for label, waited in (("others queued later, not aged", 60.0), ("others queued earlier and aged", 2 * AGED)):
-        queue = [ticket("fraktor-running", "fraktor", started=True)]
+        queue = [ticket("alpha-running", "alpha", started=True)]
         others = [ticket(f"other{i}", f"repo{i}", waited=waited) for i in range(3)]
-        prio = [ticket("salp-2", "fraktor", priority=True, waited=600), ticket("madtom-2", "fraktor", priority=True, waited=600)]
+        prio = [ticket("prio-a", "alpha", priority=True, waited=600), ticket("prio-b", "alpha", priority=True, waited=600)]
         order = queue + (others + prio if waited > AGED else prio + others)
         print(f"  {label}: old starts {pass_old(list(order), 4)}; "
               f"tiered starts {pass_new(list(order), 4, {'last_priority': False})}")
@@ -67,7 +67,7 @@ def alternation_at_limit_one() -> None:
         state, queue, order = {"last_priority": False}, [], []
         for step in range(8):
             queue = [t for t in queue if not t.started]
-            queue += [ticket(f"p{step}", "fraktor", priority=True, waited=10), ticket(f"a{step}", f"r{step}", waited=2 * AGED)]
+            queue += [ticket(f"p{step}", "alpha", priority=True, waited=10), ticket(f"a{step}", f"r{step}", waited=2 * AGED)]
             queue.sort(key=lambda t: t.enqueued)
             got = pass_old(queue, 1) if rule == "old" else pass_new(queue, 1, state)
             order += got
@@ -75,12 +75,12 @@ def alternation_at_limit_one() -> None:
 
 
 def per_repo_starvation(aged_order: str) -> list[str]:
-    """Limit 2. fraktor always runs a priority ticket (the priority cap is 1). "A" (fraktor) waited
+    """Limit 2. alpha always runs a priority ticket (the priority cap is 1). "A" (alpha) waited
     over an hour; other repositories keep supplying tickets that waited over an hour."""
-    state, queue, starts = {"last_priority": True}, [ticket("A", "fraktor", waited=3 * AGED)], []
+    state, queue, starts = {"last_priority": True}, [ticket("A", "alpha", waited=3 * AGED)], []
     for step in range(10):
         queue = [t for t in queue if not t.started]
-        queue.append(ticket(f"P{step}", "fraktor", priority=True, waited=1))
+        queue.append(ticket(f"P{step}", "alpha", priority=True, waited=1))
         queue.append(ticket(f"G{step}", f"g{step}", waited=2 * AGED))
         queue.sort(key=lambda t: t.enqueued)
         starts += pass_new(queue, 2, state, aged_order=aged_order)
@@ -98,7 +98,7 @@ def random_adversary(aged_order: str, seed: int, steps: int = 400) -> int:
         queue = [t for t in queue if not (t.started and rng.random() < 0.5)]
         for _ in range(rng.randint(0, 2)):
             queue.append(old.Ticket(f"t{step}-{rng.random():.6f}", 1, "/w", now, False, None, False, False,
-                                    rng.choice(("fraktor", "takt", "other")),
+                                    rng.choice(("alpha", "beta", "other")),
                                     priority="bug:#1" if rng.random() < 0.4 else None, ages=True))
         pass_new(queue, machine, state, now=now, aged_order=aged_order)
         for t in queue:
@@ -108,13 +108,13 @@ def random_adversary(aged_order: str, seed: int, steps: int = 400) -> int:
     return longest
 
 
-# The 2026-12-11 shape (report-heavy-queue-lean-starvation.md §6.4): limit 4, one pass a minute,
-# fraktor sends priority tickets almost all the time. Per minute: arrivals, repository, priority,
+# Saturated-priority workload: limit 4, one pass a minute,
+# alpha sends priority tickets almost all the time. Per minute: arrivals, repository, priority,
 # kind, minutes it runs.
 SATURATED = {
-    "Fprio": (0.8, "fraktor", True, None, (1, 4)),
-    "Flean": (0.08, "fraktor", False, "lean", (1, 3)),
-    "Fplain": (0.05, "fraktor", False, None, (1, 4)),
+    "Aprio": (0.8, "alpha", True, None, (1, 4)),
+    "Alean": (0.08, "alpha", False, "lean", (1, 3)),
+    "Aplain": (0.05, "alpha", False, None, (1, 4)),
     "Oplain": (0.5, "other", False, None, (1, 4)),
     "Olean": (0.08, "other", False, "lean", (1, 3)),
 }
@@ -148,9 +148,9 @@ def saturated(seed: int, passes: int = 1500, machine: int = 4) -> dict[str, list
     return waits
 
 
-def saturated_by_fraktor_priority() -> bool:
-    """fraktor's tickets that are not priority ones leave the AGED floor, and no class reaches it."""
-    print("== 12/11 shape, limit 4, 5 seeds x 1500 passes of a minute: minutes waited p50/p95/max")
+def saturated_by_alpha_priority() -> bool:
+    """alpha's tickets that are not priority ones leave the AGED floor, and no class reaches it."""
+    print("== saturated priority shape, limit 4, 5 seeds x 1500 passes of a minute: minutes waited p50/p95/max")
     waits: dict[str, list[int]] = {}
     for seed in range(5):
         for cls, got in saturated(seed).items():
@@ -160,7 +160,7 @@ def saturated_by_fraktor_priority() -> bool:
     for cls, got in sorted(waits.items()):
         p95 = sorted(got)[int(0.95 * len(got)) - 1]
         print(f"  {cls}: n={len(got)} {statistics.median(got):.0f}/{p95}/{max(got)}")
-        ok &= max(got) < aged_passes and not (cls.startswith("F") and cls != "Fprio" and p95 >= aged_passes)
+        ok &= max(got) < aged_passes and not (cls.startswith("A") and cls != "Aprio" and p95 >= aged_passes)
     print(f"  {'every class starts before it waits AGED' if ok else 'a ticket waited AGED'}")
     return ok
 
@@ -175,7 +175,7 @@ def main() -> int:
     print("== random arrivals and ends, 300 runs: longest wait in passes of a ticket over an hour")
     for order in ("per_repo", "oldest"):
         print(f"  {order}: {max(random_adversary(order, seed) for seed in range(300))}")
-    return 0 if saturated_by_fraktor_priority() else 1
+    return 0 if saturated_by_alpha_priority() else 1
 
 
 if __name__ == "__main__":

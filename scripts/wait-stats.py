@@ -6,7 +6,7 @@ Usage:
   scripts/wait-stats.py -                 # read from stdin
 
 With no arguments, reads `decider-events.log` from HEAVY_QUEUE_DIR,
-FRAKTOR_CHECK_PR_QUEUE_DIR, or ~/.cache/fraktor-rs/check-pr-queue.
+FRAKTOR_CHECK_PR_QUEUE_DIR, or ~/.cache/heavy-queue/queue.
 Older lines without `waited_s=` and non-`start` events are ignored.
 """
 
@@ -30,7 +30,7 @@ def default_log_path() -> Path:
         value = os.environ.get(name)
         if value:
             return Path(value) / "decider-events.log"
-    return Path.home() / ".cache/fraktor-rs/check-pr-queue/decider-events.log"
+    return Path.home() / ".cache/heavy-queue/queue/decider-events.log"
 
 
 def collect_hourly(lines: Iterable[str]) -> dict[str, list[int]]:

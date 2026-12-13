@@ -47,11 +47,16 @@ impl Queue {
     /// HEAVY_QUEUE_DIR, FRAKTOR_CHECK_PR_QUEUE_DIR or the default; HEAVY_QUEUE_CONFIG or the default.
     pub fn from_env(env: &HashMap<String, String>) -> Queue {
         let home = PathBuf::from(env.get("HOME").cloned().unwrap_or_else(|| "~".into()));
-        let first = |names: &[&str]| names.iter().find_map(|n| env.get(*n).filter(|v| !v.is_empty()).cloned());
+        let first = |names: &[&str]| {
+            names
+                .iter()
+                .find_map(|n| env.get(*n).filter(|v| !v.is_empty()).cloned())
+        };
         Queue {
             dir: first(&["HEAVY_QUEUE_DIR", "FRAKTOR_CHECK_PR_QUEUE_DIR"])
-                .map_or_else(|| home.join(".cache/fraktor-rs/check-pr-queue"), PathBuf::from),
-            config: first(&["HEAVY_QUEUE_CONFIG"]).map_or_else(|| home.join(".config/heavy-queue/slots"), PathBuf::from),
+                .map_or_else(|| home.join(".cache/heavy-queue/queue"), PathBuf::from),
+            config: first(&["HEAVY_QUEUE_CONFIG"])
+                .map_or_else(|| home.join(".config/heavy-queue/slots"), PathBuf::from),
         }
     }
 
@@ -68,7 +73,9 @@ impl Queue {
 }
 
 pub fn now_seconds() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 pub fn last_priority(queue: &Queue) -> bool {
@@ -76,12 +83,19 @@ pub fn last_priority(queue: &Queue) -> bool {
 }
 
 fn set_last_priority(queue: &Queue, priority: bool) -> std::io::Result<()> {
-    std::fs::write(queue.dir.join(LAST_PRIORITY), if priority { "1\n" } else { "0\n" })
+    std::fs::write(
+        queue.dir.join(LAST_PRIORITY),
+        if priority { "1\n" } else { "0\n" },
+    )
 }
 
 /// `may_start` for every ticket, with the tickets in `skipped` never chosen.
 pub fn decisions(
-    tickets: &[TicketFile], machine: usize, now: f64, skipped: &HashSet<String>, last_priority: bool,
+    tickets: &[TicketFile],
+    machine: usize,
+    now: f64,
+    skipped: &HashSet<String>,
+    last_priority: bool,
 ) -> Vec<bool> {
     let records: Vec<Record> = tickets
         .iter()
@@ -108,8 +122,15 @@ fn chosen(tickets: &[TicketFile], decided: &[bool]) -> Option<usize> {
 /// The running count of the rule: started tickets, and older copies' tickets inside their own
 /// limit by position.
 fn rule_running(tickets: &[TicketFile], machine: usize) -> usize {
-    let limit = |t: &TicketFile| t.requested.map_or(machine, |r| (r.max(0) as usize).min(machine));
-    tickets.iter().enumerate().filter(|(p, t)| t.started || (t.repo.is_none() && *p < limit(t))).count()
+    let limit = |t: &TicketFile| {
+        t.requested
+            .map_or(machine, |r| (r.max(0) as usize).min(machine))
+    };
+    tickets
+        .iter()
+        .enumerate()
+        .filter(|(p, t)| t.started || (t.repo.is_none() && *p < limit(t)))
+        .count()
 }
 
 /// `y-m-d` of a count of days since 1970-01-01 (proleptic Gregorian).
@@ -133,14 +154,28 @@ pub fn timestamp(seconds: f64, offset: i64) -> String {
     let sign = if offset < 0 { '-' } else { '+' };
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{sign}{:02}:{:02}",
-        clock / 3600, clock / 60 % 60, clock % 60, offset.abs() / 3600, offset.abs() / 60 % 60
+        clock / 3600,
+        clock / 60 % 60,
+        clock % 60,
+        offset.abs() / 3600,
+        offset.abs() / 60 % 60
     )
 }
 
 /// One line of `decider-events.log`, with `queued_at` and `waited_s` appended at the end so
 /// readers of the existing prefix keep working.
-fn format_event(now: f64, offset: i64, kind: &str, t: &TicketFile, reason: &str, running: usize, machine: usize) -> String {
-    let waited_s = (now.floor() as i64).saturating_sub(t.enqueued.floor() as i64).max(0);
+fn format_event(
+    now: f64,
+    offset: i64,
+    kind: &str,
+    t: &TicketFile,
+    reason: &str,
+    running: usize,
+    machine: usize,
+) -> String {
+    let waited_s = (now.floor() as i64)
+        .saturating_sub(t.enqueued.floor() as i64)
+        .max(0);
     format!(
         "{} {kind} {} {} reason=\"{reason}\" running={running} limit={machine} queued_at={} waited_s={waited_s}\n",
         timestamp(now, offset),
@@ -182,29 +217,61 @@ pub struct Pass {
 
 impl Decider {
     pub fn pass(&mut self, queue: &Queue) -> std::io::Result<Pass> {
-        if self.parents_read.is_none_or(|at| at.elapsed() >= PROCESS_INTERVAL) {
+        if self
+            .parents_read
+            .is_none_or(|at| at.elapsed() >= PROCESS_INTERVAL)
+        {
             self.parents = processes::command_starts(&processes::process_table(), now_seconds());
             self.parents_read = Some(Instant::now());
         }
-        let lock = OpenOptions::new().create(true).append(true).open(queue.dir.join(START_LOCK))?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(queue.dir.join(START_LOCK))?;
         lock.lock()?;
         tickets::mark_positional(&queue.dir);
-        let mut tickets = processes::with_running_owners(tickets::live_tickets(&queue.dir), &self.parents);
+        let mut tickets =
+            processes::with_running_owners(tickets::live_tickets(&queue.dir), &self.parents);
         let machine = queue.machine_slots();
         self.take_back_unconfirmed(queue, machine, &mut tickets)?;
-        let waiting: HashSet<&String> = tickets.iter().filter(|t| !t.started).map(|t| &t.name).collect();
+        let waiting: HashSet<&String> = tickets
+            .iter()
+            .filter(|t| !t.started)
+            .map(|t| &t.name)
+            .collect();
         self.skipped.retain(|name| waiting.contains(name));
-        self.taken_back.retain(|name, at| waiting.contains(name) && at.elapsed() < TAKEN_BACK);
+        self.taken_back
+            .retain(|name, at| waiting.contains(name) && at.elapsed() < TAKEN_BACK);
         let mut granted = Vec::new();
         loop {
-            let passed_over: HashSet<String> = self.skipped.iter().chain(self.taken_back.keys()).cloned().collect();
+            let passed_over: HashSet<String> = self
+                .skipped
+                .iter()
+                .chain(self.taken_back.keys())
+                .cloned()
+                .collect();
             let now = now_seconds();
             let decided = decisions(&tickets, machine, now, &passed_over, last_priority(queue));
-            if let Some(i) = (0..tickets.len()).find(|&i| decided[i] && tickets[i].decider && !tickets[i].started) {
+            if let Some(i) = (0..tickets.len())
+                .find(|&i| decided[i] && tickets[i].decider && !tickets[i].started)
+            {
                 let running = rule_running(&tickets, machine);
-                self.log(queue, now, "start", &tickets[i], start_reason(&tickets[i], now), running, machine);
+                self.log(
+                    queue,
+                    now,
+                    "start",
+                    &tickets[i],
+                    start_reason(&tickets[i], now),
+                    (running, machine),
+                );
                 tickets::grant(&queue.dir, &tickets[i].name)?;
-                set_last_priority(queue, tickets[i].priority.as_deref().is_some_and(|p| !p.is_empty()))?;
+                set_last_priority(
+                    queue,
+                    tickets[i]
+                        .priority
+                        .as_deref()
+                        .is_some_and(|p| !p.is_empty()),
+                )?;
                 tickets[i].started = true;
                 granted.push(tickets[i].name.clone());
                 continue;
@@ -219,7 +286,7 @@ impl Decider {
                         if let Some(t) = tickets.iter().find(|t| t.name == name) {
                             let running = rule_running(&tickets, machine);
                             let reason = "chosen 10 s without starting; its owner judges itself";
-                            self.log(queue, now, "skip", t, reason, running, machine);
+                            self.log(queue, now, "skip", t, reason, (running, machine));
                         }
                         self.skipped.insert(name);
                         self.chosen_since = None;
@@ -233,13 +300,21 @@ impl Decider {
         }
         tickets::drop_orphan_markers(&queue.dir);
         lock.unlock()?;
-        Ok(Pass { live: tickets.len(), granted })
+        Ok(Pass {
+            live: tickets.len(),
+            granted,
+        })
     }
 
     /// Under the start lock: a client ticket started START_UNCONFIRMED ago whose run has not
     /// written its running marker loses its start. The client starts its command under the same
     /// lock and only while its marker exists, so no command runs uncounted.
-    fn take_back_unconfirmed(&mut self, queue: &Queue, machine: usize, tickets: &mut [TicketFile]) -> std::io::Result<()> {
+    fn take_back_unconfirmed(
+        &mut self,
+        queue: &Queue,
+        machine: usize,
+        tickets: &mut [TicketFile],
+    ) -> std::io::Result<()> {
         let now = now_seconds();
         for i in 0..tickets.len() {
             let t = &tickets[i];
@@ -247,21 +322,41 @@ impl Decider {
                 continue;
             }
             let unconfirmed = !tickets::running_marker(&queue.dir.join(&t.name)).exists();
-            if unconfirmed && t.began.is_some_and(|began| now - began >= START_UNCONFIRMED.as_secs_f64()) {
+            if unconfirmed
+                && t.began
+                    .is_some_and(|began| now - began >= START_UNCONFIRMED.as_secs_f64())
+            {
                 let running = rule_running(tickets, machine);
-                let reason = "no running marker 30 s after the start; the start goes to the next ticket";
-                self.log(queue, now, "take-back", &tickets[i], reason, running, machine);
+                let reason =
+                    "no running marker 30 s after the start; the start goes to the next ticket";
+                self.log(
+                    queue,
+                    now,
+                    "take-back",
+                    &tickets[i],
+                    reason,
+                    (running, machine),
+                );
                 tickets::revoke(&queue.dir, &tickets[i].name)?;
                 tickets[i].started = false;
                 tickets[i].began = None;
-                self.taken_back.insert(tickets[i].name.clone(), Instant::now());
+                self.taken_back
+                    .insert(tickets[i].name.clone(), Instant::now());
             }
         }
         Ok(())
     }
 
     /// Append one line to the events log; a failure to write it never stops the decision.
-    fn log(&mut self, queue: &Queue, now: f64, kind: &str, t: &TicketFile, reason: &str, running: usize, machine: usize) {
+    fn log(
+        &mut self,
+        queue: &Queue,
+        now: f64,
+        kind: &str,
+        t: &TicketFile,
+        reason: &str,
+        (running, machine): (usize, usize),
+    ) {
         let offset = *self.offset.get_or_insert_with(utc_offset_seconds);
         let path = queue.dir.join(EVENTS_LOG);
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > EVENTS_MAX_BYTES) {
@@ -291,7 +386,8 @@ fn held(file: &File) -> std::io::Result<bool> {
 }
 
 fn resident_waiting(queue: &Queue) -> bool {
-    File::open(queue.dir.join(RESIDENT_LOCK)).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+    File::open(queue.dir.join(RESIDENT_LOCK))
+        .is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
 /// Hold the decider lock and judge the queue every PASS_INTERVAL. A second resident, or an
@@ -300,7 +396,11 @@ pub fn run(queue: &Queue, mode: Mode) -> std::io::Result<()> {
     std::fs::create_dir_all(&queue.dir)?;
     let _resident = match mode {
         Mode::Resident => {
-            let file = OpenOptions::new().create(true).truncate(false).write(true).open(queue.dir.join(RESIDENT_LOCK))?;
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(queue.dir.join(RESIDENT_LOCK))?;
             if !held(&file)? {
                 return Ok(());
             }
@@ -308,7 +408,11 @@ pub fn run(queue: &Queue, mode: Mode) -> std::io::Result<()> {
         }
         Mode::OnDemand { .. } => None,
     };
-    let mut lock = OpenOptions::new().create(true).truncate(false).write(true).open(queue.dir.join(DECIDER_LOCK))?;
+    let mut lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(queue.dir.join(DECIDER_LOCK))?;
     match mode {
         // An on-demand decider sees this resident waiting and ends within one pass.
         Mode::Resident => lock.lock()?,
@@ -342,9 +446,12 @@ pub fn run(queue: &Queue, mode: Mode) -> std::io::Result<()> {
 pub fn running_decider(queue: &Queue) -> Option<String> {
     let file = File::open(queue.dir.join(DECIDER_LOCK)).ok()?;
     match file.try_lock() {
-        Err(TryLockError::WouldBlock) => {
-            Some(std::fs::read_to_string(queue.dir.join(DECIDER_LOCK)).unwrap_or_default().trim().to_string())
-        }
+        Err(TryLockError::WouldBlock) => Some(
+            std::fs::read_to_string(queue.dir.join(DECIDER_LOCK))
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        ),
         _ => None,
     }
 }
@@ -358,7 +465,10 @@ fn utc_offset_seconds() -> i64 {
             let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let sign = if raw.starts_with('-') { -1 } else { 1 };
             let digits = raw.trim_start_matches(['+', '-']);
-            let (h, m) = (digits.get(..2)?.parse::<i64>().ok()?, digits.get(2..4)?.parse::<i64>().ok()?);
+            let (h, m) = (
+                digits.get(..2)?.parse::<i64>().ok()?,
+                digits.get(2..4)?.parse::<i64>().ok()?,
+            );
             Some(sign * (h * 3600 + m * 60))
         })
         .unwrap_or(0)
@@ -366,7 +476,12 @@ fn utc_offset_seconds() -> i64 {
 
 fn clock(seconds: f64, offset: i64) -> String {
     let local = (seconds.floor() as i64 + offset).rem_euclid(86400);
-    format!("{:02}:{:02}:{:02}", local / 3600, local / 60 % 60, local % 60)
+    format!(
+        "{:02}:{:02}:{:02}",
+        local / 3600,
+        local / 60 % 60,
+        local % 60
+    )
 }
 
 pub fn describe(t: &TicketFile, offset: i64) -> String {
@@ -376,13 +491,21 @@ pub fn describe(t: &TicketFile, offset: i64) -> String {
     } else if let Some(kind) = &t.kind {
         format!(" [種類 {kind}]")
     } else {
-        t.priority.as_deref().filter(|p| !p.is_empty()).map_or(String::new(), |p| format!(" [優先 {p}]"))
+        t.priority
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map_or(String::new(), |p| format!(" [優先 {p}]"))
     };
     if !t.started {
         return format!("pid {} {}{mark}（{enqueued} から）", t.pid, t.worktree);
     }
-    let began = t.began.map_or("実行の開始時刻は不明".to_string(), |b| format!("{} から実行", clock(b, offset)));
-    format!("pid {} {}{mark}（{enqueued} に並び、{began}）", t.pid, t.worktree)
+    let began = t.began.map_or("実行の開始時刻は不明".to_string(), |b| {
+        format!("{} から実行", clock(b, offset))
+    });
+    format!(
+        "pid {} {}{mark}（{enqueued} に並び、{began}）",
+        t.pid, t.worktree
+    )
 }
 
 /// What `heavy-queue status` prints.
@@ -398,26 +521,43 @@ pub fn status(queue: &Queue) -> String {
         Some(pid) => format!("判定役: pid {pid}"),
         None => "判定役が動いていません（待っている札は始まりません）".to_string(),
     });
-    let tickets = if queue.dir.is_dir() { tickets::live_tickets(&queue.dir) } else { Vec::new() };
+    let tickets = if queue.dir.is_dir() {
+        tickets::live_tickets(&queue.dir)
+    } else {
+        Vec::new()
+    };
     if tickets.is_empty() {
         out.push("実行中も順番待ちもありません".into());
     }
     let table: BTreeMap<i64, Process> = processes::process_table();
     let starts = processes::command_starts(&table, now_seconds());
     let tickets = processes::with_running_owners(tickets, &starts);
-    let decided = decisions(&tickets, machine, now_seconds(), &HashSet::new(), last_priority(queue));
+    let decided = decisions(
+        &tickets,
+        machine,
+        now_seconds(),
+        &HashSet::new(),
+        last_priority(queue),
+    );
     let mut waiting = 0;
     for (i, t) in tickets.iter().enumerate() {
         let label = if t.started {
             // A started ticket runs its command as a direct child, whatever its name.
-            if table.is_empty() || table.values().any(|p| p.0 == t.pid) { "実行中".to_string() } else { "実行中（コマンドのプロセスが無い）".to_string() }
+            if table.is_empty() || table.values().any(|p| p.0 == t.pid) {
+                "実行中".to_string()
+            } else {
+                "実行中（コマンドのプロセスが無い）".to_string()
+            }
         } else if t.legacy && table.is_empty() {
             "旧版の札（実行中か順番待ちかは分からない）".to_string()
         } else if !t.legacy && decided[i] {
             if t.decider {
                 "開始するところ".to_string()
             } else {
-                format!("開始するところ（自分で判定する版の持ち主。始まらなければ{}秒で飛ばされる）", STALL.as_secs())
+                format!(
+                    "開始するところ（自分で判定する版の持ち主。始まらなければ{}秒で飛ばされる）",
+                    STALL.as_secs()
+                )
             }
         } else {
             waiting += 1;
@@ -427,7 +567,11 @@ pub fn status(queue: &Queue) -> String {
     }
     let owners: HashSet<i64> = tickets.iter().map(|t| t.pid).collect();
     for pid in processes::unqueued(&table, &owners) {
-        out.push(format!("列の外: pid {pid} {} {}", table[&pid].1, processes::working_directory(pid)));
+        out.push(format!(
+            "列の外: pid {pid} {} {}",
+            table[&pid].1,
+            processes::working_directory(pid)
+        ));
     }
     out.join("\n")
 }
@@ -451,7 +595,7 @@ mod tests {
             requested: None,
             legacy: false,
             started: false,
-            repo: Some("o/fraktor".into()),
+            repo: Some("o/alpha".into()),
             kind: None,
             began: None,
             priority: Some("bug:#1".into()),
@@ -463,9 +607,15 @@ mod tests {
 
     #[test]
     fn timestamps_read_as_local_time_with_the_offset() {
-        assert_eq!(timestamp(1_796_587_937.6, 9 * 3600), "2026-12-07T05:12:17+09:00");
+        assert_eq!(
+            timestamp(1_796_587_937.6, 9 * 3600),
+            "2026-12-07T05:12:17+09:00"
+        );
         assert_eq!(timestamp(0.0, 0), "1970-01-01T00:00:00+00:00");
-        assert_eq!(timestamp(951_782_400.0, -5 * 3600), "2000-02-28T19:00:00-05:00");
+        assert_eq!(
+            timestamp(951_782_400.0, -5 * 3600),
+            "2000-02-28T19:00:00-05:00"
+        );
     }
 
     #[test]
@@ -489,7 +639,9 @@ mod tests {
     fn waited_s_clamps_negative_clock_skew_to_zero() {
         let now = 1_796_587_937.6;
         let future = sample_ticket(now + 5.0);
-        assert!(format_event(now, 9 * 3600, "start", &future, "fair order", 0, 3)
-            .ends_with(" queued_at=2026-12-07T05:12:22+09:00 waited_s=0\n"));
+        assert!(
+            format_event(now, 9 * 3600, "start", &future, "fair order", 0, 3)
+                .ends_with(" queued_at=2026-12-07T05:12:22+09:00 waited_s=0\n")
+        );
     }
 }

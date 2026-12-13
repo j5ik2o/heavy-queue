@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # After the cutover: check the installed decider on the machine's queue, read-only except one
-# `heavy-queue run -- true` from this repository (a ticket of another repository than fraktor-rs).
+# `heavy-queue run -- true` from this repository.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-queue="${HEAVY_QUEUE_DIR:-$HOME/.cache/fraktor-rs/check-pr-queue}"
+queue="${HEAVY_QUEUE_DIR:-$HOME/.cache/heavy-queue/queue}"
 label=local.heavy-queue.decider
 failed=0
 check() { if eval "$2"; then echo "ok: $1"; else echo "FAILED: $1"; failed=1; fi; }
@@ -14,7 +14,7 @@ check "the agent's decider holds the queue (status names pid $agent_pid)" 'heavy
 echo "info: installed decider sha256 $(shasum -a 256 ~/.local/bin/heavy-queue-decider 2>/dev/null | cut -c1-16)"
 before=$(wc -l < "$queue/decider-events.log" 2>/dev/null || echo 0)
 t0=$(date +%s)
-check "a run from another repository than fraktor-rs gets a slot and ends 0" '(cd "$root" && timeout 1800 heavy-queue run -- true)'
+check "a run from this repository gets a slot and ends 0" '(cd "$root" && timeout 1800 heavy-queue run -- true)'
 echo "info: that run waited $(( $(date +%s) - t0 )) s"
 check "the run's start is in decider-events.log" '[ "$(wc -l < "$queue/decider-events.log" 2>/dev/null || echo 0)" -gt "$before" ] && tail -n +$((before + 1)) "$queue/decider-events.log" | grep -q " start .* $root "'
 echo "--- decider-events.log (last 10)"; tail -10 "$queue/decider-events.log" 2>/dev/null

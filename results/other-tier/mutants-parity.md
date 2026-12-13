@@ -11,7 +11,7 @@
 | M6 | ties go to the later ticket | not run | cases 53000 indices 281429 starts 38274 mismatches 5184; properties: least_key_first, an_aged_ticket_is_passed_only_by_priority_or_older_aged |
 | M7 | an exclusive ticket no longer stops the order | not run | cases 53000 indices 281429 starts 38274 mismatches 2895; properties: never_passes_exclusive, some_candidate_starts, kind_does_not_block_others |
 | M8 | repository load ignored | not run | cases 53000 indices 281429 starts 38274 mismatches 919; properties: least_key_first |
-| D1 | the last tier counts the repository's priority tickets too (the rule before msg_b61c9b41b546) | not run | cases 53000 indices 281429 starts 38274 mismatches 71; properties: least_key_first |
+| D1 | the last tier counts the repository's priority tickets too (previous rule) | not run | cases 53000 indices 281429 starts 38274 mismatches 71; properties: least_key_first |
 | D2 | the priority tier counts only the repository's tickets that are not priority tickets | not run | cases 53000 indices 281429 starts 38274 mismatches 338; properties: least_key_first |
 | D3 | running_others_in_repo counts priority tickets | not run | cases 53000 indices 281429 starts 38274 mismatches 71; properties: least_key_first |
 | M9 | older copy's ticket one past its position limit | not run | cases 53000 indices 281429 starts 38274 mismatches 5833; properties: legacy_within_position |
