@@ -127,6 +127,9 @@ heavy-queue status
 | `HEAVY_QUEUE_CONFIG` | `~/.config/heavy-queue/slots` | 同時実行数の設定ファイル |
 | `HEAVY_QUEUE_SLOTS` | なし | この実行だけ同時実行数の上限を下げる（1以上の整数。互換名: `FRAKTOR_CHECK_PR_SLOTS`） |
 | `HEAVY_QUEUE_DECIDER` | 自動検出 | 判定役バイナリのパスを明示指定する |
+| `HEAVY_QUEUE_STALL_SECONDS` | `900`（15分） | 実行中の札の子プロセス CPU が動かない状態がこの秒数以上続いたら「止まっている見込み」と判定する（`0` で無効） |
+| `HEAVY_QUEUE_STALL_CPU_SECONDS` | `0.5` | 累積 CPU 時間の増分がこの秒数以下なら「CPU 動きなし」とみなす |
+| `HEAVY_QUEUE_STALL_NOTIFY_CMD` | なし | 止まり見込みを検知したときに1回だけ非同期起動する通知コマンド（シェルを介さず直接実行し、札の情報は `HEAVY_QUEUE_*` 環境変数で渡す） |
 
 `HEAVY_QUEUE_CONFIG` は判定役が読みます。LaunchAgent の常駐判定役は既定の `~/.config/heavy-queue/slots` を見ます。
 
@@ -200,7 +203,7 @@ heavy-queue-remote-check status
 
 | ログ | 場所 | 中身 |
 |---|---|---|
-| 判定役イベントログ | `~/.cache/heavy-queue/queue/decider-events.log` | 開始（`start`）・飛ばし（`skip`）・取り消し（`take-back`）を1行ずつ記録。10 MB 超で `.1` に移して新規作成（`HEAVY_QUEUE_DIR` を変えた列ではそのディレクトリ内） |
+| 判定役イベントログ | `~/.cache/heavy-queue/queue/decider-events.log` | 開始（`start`）・飛ばし（`skip`）・取り消し（`take-back`）・止まり見込み（`stalled`）を1行ずつ記録。10 MB 超で `.1` に移して新規作成（`HEAVY_QUEUE_DIR` を変えた列ではそのディレクトリ内） |
 | 常駐判定役の標準エラー | `~/Library/Logs/heavy-queue-decider.log` | macOS の LaunchAgent で動く `heavy-queue-decider` のエラー出力 |
 | その場の判定役のログ | `<列ディレクトリ>/.decider.log` | クライアントが起動した一時的な判定役の出力 |
 | remote-check 判断ログ | `~/.local/state/heavy-queue-remote-check/events.log` | リモート実行の開始・終了・スキップ・ローカルへのフォールバック理由 |
@@ -213,13 +216,13 @@ heavy-queue-remote-check status
    heavy-queue status
    ```
    「判定役が動いていません」と出ている場合は、`launchctl print gui/$(id -u)/local.heavy-queue.decider` と `~/Library/Logs/heavy-queue-decider.log` を確認します。
-2. **長く終わらない実行中の札を調べる（#9）**:
-   `heavy-queue status` に出た実行中の札の pid について、子プロセスの CPU 使用率と経過時間を確認します。
+2. **長く終わらない実行中の札を調べる**:
+   判定役は実行中の札の子プロセス群の累積 CPU 時間を定期観測しており、既定で 15 分（`HEAVY_QUEUE_STALL_SECONDS`）以上 CPU 増分が `0.5` 秒（`HEAVY_QUEUE_STALL_CPU_SECONDS`）以下のまま止まっている札を「止まっている見込み」として検知します。検知すると `heavy-queue status` に経過時間付きで表示し、`decider-events.log` に `stalled` 行を1回記録します（`HEAVY_QUEUE_STALL_NOTIFY_CMD` を設定していれば通知コマンドも1回起動します）。判定役が札を自動で終了することはありません。CPU が再び動くと止まり見込みは自動解除されます。
+   `heavy-queue status` に出た実行中の札の pid について詳細を確認し、必要なら対象の pid へ `SIGTERM` を送って終了させてください。
    ```sh
    ps -o pid,ppid,stat,pcpu,etime,command -p <pid>
    ps -Ao pid,ppid,stat,pcpu,etime,command | awk -v p=<pid> '$2 == p'
    ```
-   開始時刻から長くたっているのに子プロセスの CPU がほぼ 0 のまま動いていない場合、入れ子待ち（#8）や `SIGSTOP` などで止まっている可能性があります。確認のうえ、必要なら対象の pid へ `SIGTERM` を送って終了させてください。なお、実行中の札の停滞を判定役が自動検知して `status` や `decider-events.log` に知らせる機能は [#9](https://github.com/j5ik2o/heavy-queue/issues/9) で追跡中です（判定役が札を自動で止めることはしない方針です）。
 3. **直近の判定の経緯を追う**:
    ```sh
    tail -n 30 ~/.cache/heavy-queue/queue/decider-events.log

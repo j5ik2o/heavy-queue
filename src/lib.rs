@@ -12,4 +12,5 @@ pub mod decider;
 pub mod io;
 pub mod json;
 pub mod processes;
+pub mod stall;
 pub mod tickets;

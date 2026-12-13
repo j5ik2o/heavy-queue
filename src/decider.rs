@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::io::{decide_all, Record};
 use crate::processes::{self, Process};
+use crate::stall::{self, StallConfig, StallTracker};
 use crate::tickets::{self, TicketFile};
 
 pub const START_LOCK: &str = ".start.lock";
@@ -41,6 +42,7 @@ pub const TAKEN_BACK: Duration = Duration::from_secs(60);
 pub struct Queue {
     pub dir: PathBuf,
     pub config: PathBuf,
+    pub stall: StallConfig,
 }
 
 impl Queue {
@@ -57,6 +59,7 @@ impl Queue {
                 .map_or_else(|| home.join(".cache/heavy-queue/queue"), PathBuf::from),
             config: first(&["HEAVY_QUEUE_CONFIG"])
                 .map_or_else(|| home.join(".config/heavy-queue/slots"), PathBuf::from),
+            stall: StallConfig::from_env(env),
         }
     }
 
@@ -203,10 +206,12 @@ fn start_reason(t: &TicketFile, now: f64) -> &'static str {
 #[derive(Default)]
 pub struct Decider {
     parents: HashMap<i64, Option<f64>>,
+    process_table: BTreeMap<i64, Process>,
     parents_read: Option<Instant>,
     chosen_since: Option<(String, Instant)>,
     skipped: HashSet<String>,
     taken_back: HashMap<String, Instant>,
+    stall: StallTracker,
     offset: Option<i64>,
 }
 
@@ -217,12 +222,19 @@ pub struct Pass {
 
 impl Decider {
     pub fn pass(&mut self, queue: &Queue) -> std::io::Result<Pass> {
+        let sample_interval = queue.stall.threshold.map_or(PROCESS_INTERVAL, |t| {
+            PROCESS_INTERVAL.min(t / 4).max(PASS_INTERVAL)
+        });
+        let mut sampled_processes = false;
         if self
             .parents_read
-            .is_none_or(|at| at.elapsed() >= PROCESS_INTERVAL)
+            .is_none_or(|at| at.elapsed() >= sample_interval)
         {
-            self.parents = processes::command_starts(&processes::process_table(), now_seconds());
+            let table = processes::process_table();
+            self.parents = processes::command_starts(&table, now_seconds());
+            self.process_table = table;
             self.parents_read = Some(Instant::now());
+            sampled_processes = true;
         }
         let lock = OpenOptions::new()
             .create(true)
@@ -300,6 +312,30 @@ impl Decider {
         }
         tickets::drop_orphan_markers(&queue.dir);
         lock.unlock()?;
+        if sampled_processes {
+            let now = now_seconds();
+            let (events, state_changed) =
+                self.stall
+                    .observe(&tickets, &self.process_table, now, &queue.stall);
+            let running = rule_running(&tickets, machine);
+            for event in &events {
+                if let Some(ticket) = tickets.iter().find(|t| t.name == event.ticket_name) {
+                    let reason = format!(
+                        "child cpu delta {:.2}s <= {:.2}s for {}s",
+                        event.cpu_delta,
+                        queue.stall.cpu_threshold,
+                        event.elapsed_seconds.floor() as u64,
+                    );
+                    self.log(queue, now, "stalled", ticket, &reason, (running, machine));
+                    if let Some(cmd) = &queue.stall.notify_cmd {
+                        stall::notify_async(cmd, &queue.dir, ticket, event);
+                    }
+                }
+            }
+            if state_changed {
+                stall::write_state(&queue.dir, &self.stall.stalled_map());
+            }
+        }
         Ok(Pass {
             live: tickets.len(),
             granted,
@@ -424,6 +460,7 @@ pub fn run(queue: &Queue, mode: Mode) -> std::io::Result<()> {
     }
     lock.set_len(0)?;
     writeln!(lock, "{}", std::process::id())?;
+    stall::clear_state(&queue.dir);
     let mut decider = Decider::default();
     let mut idle_since = Instant::now();
     loop {
@@ -517,10 +554,16 @@ pub fn status(queue: &Queue) -> String {
         queue.config.display(),
         queue.dir.display()
     )];
-    out.push(match running_decider(queue) {
+    let decider_pid = running_decider(queue);
+    out.push(match &decider_pid {
         Some(pid) => format!("判定役: pid {pid}"),
         None => "判定役が動いていません（待っている札は始まりません）".to_string(),
     });
+    let stalled = if decider_pid.is_some() {
+        stall::read_state(&queue.dir)
+    } else {
+        BTreeMap::new()
+    };
     let tickets = if queue.dir.is_dir() {
         tickets::live_tickets(&queue.dir)
     } else {
@@ -529,13 +572,14 @@ pub fn status(queue: &Queue) -> String {
     if tickets.is_empty() {
         out.push("実行中も順番待ちもありません".into());
     }
+    let now = now_seconds();
     let table: BTreeMap<i64, Process> = processes::process_table();
-    let starts = processes::command_starts(&table, now_seconds());
+    let starts = processes::command_starts(&table, now);
     let tickets = processes::with_running_owners(tickets, &starts);
     let decided = decisions(
         &tickets,
         machine,
-        now_seconds(),
+        now,
         &HashSet::new(),
         last_priority(queue),
     );
@@ -543,8 +587,13 @@ pub fn status(queue: &Queue) -> String {
     for (i, t) in tickets.iter().enumerate() {
         let label = if t.started {
             // A started ticket runs its command as a direct child, whatever its name.
-            if table.is_empty() || table.values().any(|p| p.0 == t.pid) {
-                "実行中".to_string()
+            if table.is_empty() || table.values().any(|p| p.parent == t.pid) {
+                if let Some(&inactive_since) = stalled.get(&t.name) {
+                    let elapsed = stall::format_duration((now - inactive_since).max(0.0));
+                    format!("実行中（止まっている見込み: {elapsed} CPU 動きなし）")
+                } else {
+                    "実行中".to_string()
+                }
             } else {
                 "実行中（コマンドのプロセスが無い）".to_string()
             }
@@ -569,7 +618,7 @@ pub fn status(queue: &Queue) -> String {
     for pid in processes::unqueued(&table, &owners) {
         out.push(format!(
             "列の外: pid {pid} {} {}",
-            table[&pid].1,
+            table[&pid].name,
             processes::working_directory(pid)
         ));
     }

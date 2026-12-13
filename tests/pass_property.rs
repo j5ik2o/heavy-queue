@@ -46,6 +46,7 @@ fn a_pass_leaves_no_decider_ticket_chosen_and_starts_nothing_past_the_limit() {
         let queue = Queue {
             dir: dir.clone(),
             config,
+            stall: Default::default(),
         };
         let mut held: Vec<File> = Vec::new();
         let now = now_seconds();
