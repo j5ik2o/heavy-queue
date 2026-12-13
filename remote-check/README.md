@@ -68,6 +68,7 @@ HEAVY_QUEUE_DIR=~/.cache/heavy-queue-remote-check/queue HEAVY_QUEUE_CONFIG=~/.co
 heavy-queue-remote-check status                      # 別の列の札と、各台の空き・走っているコンテナ
 bash remote-check/rollback.sh                        # 直前の install.sh で入れ替える前の版に戻す
 bash remote-check/tests/test_entry.sh                # Mac 側の判断の試験（偽の ssh と heavy-queue）
+bash remote-check/tests/test_macos_host.sh           # Docker Desktop の macOS の台（/proc/meminfo と flock(1) の無い台）の試験
 bash remote-check/tests/test_hosts.sh                # hosts の台ごとの設定・dedicated・rootless の ACL の試験（偽の ssh と docker）
 bash remote-check/tests/test_kache.sh                # kache 分離キャッシュ・他リポ非干渉・キルスイッチの試験
 bash remote-check/tests/test_image.sh                # image.sh の試験（偽の ssh と docker）
@@ -118,6 +119,23 @@ j5ik2o-desktop-ai 4 yes cpus=10 memory=12 quint_memory=12 quint_heap_mib=8192 mo
 ssh j5ik2o-desktop-ai 'docker run --rm --cap-drop ALL --security-opt no-new-privileges -v ~/.cache/fraktor-hqrc-kache:/d \
   --entrypoint sh "$(docker images -q heavy-queue-remote-check | head -1)" -c "find /d -mindepth 1 -delete"'
 ```
+
+### Mac Studio `studio`（macOS・Docker Desktop・arm64）
+
+```
+studio 2 yes cpus=6 memory=12 mode=dedicated
+```
+
+- オーナーが手元で使う機械。オーナーの分として CPU 4 コアとメモリ 32 GiB ほどを残す。2 本 × 6 CPU で 12 コア、2 本 × 12 GiB で 24 GiB。Docker Desktop の VM のメモリは 64 GiB（`settings-store.json` の `MemoryMiB` 65536。それまでは既定の 7.75 GiB）、VM の CPU は 16 のまま（台の残しは `--cpus` の合計で守る）。
+- macOS には `/proc/meminfo` と `flock(1)` が無い。空きメモリは Docker Desktop の VM のもので、Mac 側の問い合わせと `spark-entry.sh` は、`/proc/meminfo` が読めない台では、その回の image のコンテナ（`--pull never --network none`）で VM の `/proc/meminfo` を読む。走っている間の見張りは走っているコンテナの中で読む。枠の札は perl の `flock(2)` で、`flock(1)` と同じく開いたファイルに付く。読めない空きは受け付けない（終了コード 76）。
+- image は fraktor-rs のものだけを、Docker Desktop の既定の builder で作る（`image.sh build` は buildx の builder のコンテナを常駐させるので使わない）。quint・Lean の image は作っていないので、その回は問い合わせで飛ばされ、ほかの台で流れる。
+
+```sh
+cd remote-check && tar -cf - Dockerfile inner.sh | ssh studio "set -e; d=\$(mktemp -d); trap 'rm -rf \$d' EXIT; tar -C \$d -xf -; \
+  docker build -q --label heavy-queue-remote-check=1 -t $(./image-ref.sh fraktor-rs) \$d"
+```
+
+- 台に残るもの：image（約 2 GB）、ボリューム `heavy-queue-remote-check-cache-<枠>`、`~/.cache/heavy-queue-remote-check/` の札のファイル、`~/.cache/fraktor-hqrc-kache`（kache の L1。setfacl は無いが、Docker Desktop のフォルダの共有でそのまま書ける）。
 
 ## リポジトリごとの設定
 

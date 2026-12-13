@@ -15,7 +15,9 @@
 #                             other value keeps it); the free memory checks stay
 #   HQRC_QUINT_HEAP_MIB=<n>   given to the container, where heavy-queue-quint-verify's command
 #                             reads it for Apalache's -Xmx
-# Docker may be rootful (Spark) or rootless (the AMD host); see the kache ACL below.
+# Docker may be rootful (Spark) or rootless (the AMD host); see the kache ACL below. On Docker Desktop
+# (Mac Studio) the host is macOS: the containers share the VM's memory, which only a container can
+# read, and there is no flock(1), so the slot lock is perl's flock(2) on the same open file.
 # Usage: spark-entry.sh <slots> <volume yes|no> <memory GiB> <floor GiB> <cpus>
 #        <timeout s> <image> <jobs> <watch floor GiB> [--runner <repo key> <script>]
 #        -- <inner.sh or runner script args...>
@@ -37,7 +39,16 @@ state=$HOME/.cache/heavy-queue-remote-check
 mkdir -p "$state"
 
 say() { echo "heavy-queue-remote-check[$(hostname -s)]: $*" >&2; }
-avail_gib() { awk '/^MemAvailable/{printf "%d", $2/1048576}' "${HQRC_MEMINFO:-/proc/meminfo}"; }
+meminfo() {
+  cat "${HQRC_MEMINFO:-/proc/meminfo}" 2>/dev/null && return
+  docker exec "$name" cat /proc/meminfo 2>/dev/null && return
+  docker run --rm --pull never --network none --entrypoint cat "$image" /proc/meminfo 2>/dev/null
+}
+avail_gib() { meminfo | awk '/^MemAvailable/{printf "%d", $2/1048576}'; }
+lock_nb() {
+  if command -v flock >/dev/null 2>&1; then flock -n "$1"; return; fi
+  perl -MFcntl=:flock -e 'open(my $f, ">&=", $ARGV[0]) or exit 1; flock($f, LOCK_EX | LOCK_NB) or exit 1' "$1"
+}
 
 heap_env=()
 if [ -n "${HQRC_QUINT_HEAP_MIB:-}" ]; then
@@ -55,7 +66,7 @@ docker image inspect "$image" >/dev/null 2>&1 || { say "image $image missing"; e
 slot=""
 for i in $(seq 1 "$slots"); do
   exec {fd}>"$state/slot-$i.lock"
-  if flock -n "$fd"; then slot=$i; break; fi
+  if lock_nb "$fd"; then slot=$i; break; fi
   exec {fd}>&-
 done
 [ -n "$slot" ] || { say "all $slots slots busy"; exit 75; }
@@ -64,6 +75,10 @@ name=$label-slot$slot
 docker rm -f "$name" >/dev/null 2>&1
 
 a=$(avail_gib)
+if ! [[ "$a" =~ ^[0-9]+$ ]]; then
+  say "cannot read the free memory; not starting here"
+  exit 76
+fi
 if [ "$a" -lt $((mem + floor)) ]; then
   say "MemAvailable ${a}GiB < ${mem}GiB + floor ${floor}GiB"
   exit 76
@@ -136,8 +151,11 @@ else
 fi
 
 (
+  # The watcher's sleep outlives a kill of this subshell; it must not keep the slot locked.
+  exec {fd}>&-
   while sleep 10; do
     a=$(avail_gib)
+    [[ "$a" =~ ^[0-9]+$ ]] || continue
     if [ "$a" -lt "$watch_floor" ]; then
       echo "floor" > "$state/slot-$slot.stopped"
       say "MemAvailable ${a}GiB < floor ${watch_floor}GiB; killing $name"
