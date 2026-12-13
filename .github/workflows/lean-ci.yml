@@ -1,0 +1,121 @@
+name: Lean CI
+
+on:
+  pull_request:
+    paths:
+      - "lean/**"
+      - "src/decide.rs"
+      - ".github/workflows/lean-ci.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "lean/**"
+      - "src/decide.rs"
+      - ".github/workflows/lean-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lean:
+    name: Lean 4 (HeavyQueue build & axiom audit)
+    runs-on: ubuntu-latest
+    env:
+      ELAN_VERSION: v4.5.0
+      ELAN_SHA256_AMD64: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+      AENEAS_RELEASE_TAG: nightly-2026.12.04-bdd300b
+      AENEAS_SHA256_AMD64: 6cba7e7f82ac6b013419de71f91c769463ad94729e56fb0f9f784cbd5308174d
+      AENEAS_LEAN_BUILD_SHA256_AMD64: a606103049c98e63c1a11d2833b2dc3550315919f005fea7cb3edf54243ea01f
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install elan and Lean toolchain
+        run: |
+          set -euo pipefail
+          toolchain="$(tr -d '[:space:]' < lean/lean-toolchain)"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL -o "$tmp/elan.tar.gz" \
+            "https://github.com/leanprover/elan/releases/download/${ELAN_VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${ELAN_SHA256_AMD64}  $tmp/elan.tar.gz" | sha256sum -c -
+          tar xzf "$tmp/elan.tar.gz" -C "$tmp"
+          "$tmp/elan-init" -y --no-modify-path --default-toolchain "$toolchain"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Fetch Aeneas Lean backend release
+        run: |
+          set -euo pipefail
+          toolchain="$(tr -d '[:space:]' < lean/lean-toolchain)"
+          aeneas_dir="$RUNNER_TEMP/aeneas"
+          base_url="https://github.com/AeneasVerif/aeneas/releases/download/${AENEAS_RELEASE_TAG}"
+          mkdir -p "$aeneas_dir/backends/lean/.lake/build"
+          curl -fsSL -o "$RUNNER_TEMP/aeneas.tar.gz" "${base_url}/aeneas-linux-x86_64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/lean-build.tar.gz" "${base_url}/lean-build-aeneas-x86_64-unknown-linux-gnu.tar.gz"
+          printf '%s  %s\n%s  %s\n' \
+            "${AENEAS_SHA256_AMD64}" "$RUNNER_TEMP/aeneas.tar.gz" \
+            "${AENEAS_LEAN_BUILD_SHA256_AMD64}" "$RUNNER_TEMP/lean-build.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/aeneas.tar.gz" -C "$aeneas_dir"
+          tar xzf "$RUNNER_TEMP/lean-build.tar.gz" -C "$aeneas_dir/backends/lean/.lake/build"
+          rm -f "$RUNNER_TEMP/aeneas.tar.gz" "$RUNNER_TEMP/lean-build.tar.gz"
+          test "$(tr -d '[:space:]' < "$aeneas_dir/backends/lean/lean-toolchain")" = "$toolchain"
+          mkdir -p lean/vendor
+          ln -sfn "$aeneas_dir/backends/lean" lean/vendor/aeneas
+
+      - name: Fetch Mathlib cache
+        run: |
+          set -euo pipefail
+          cd lean
+          env -u CI lake exe cache get
+
+      - name: Build HeavyQueue and check for sorry
+        run: |
+          set -euo pipefail
+          cd lean
+          env -u CI lake build HeavyQueue 2>&1 | tee "$RUNNER_TEMP/lake-build.log"
+          grep -Eq '^Build completed successfully' "$RUNNER_TEMP/lake-build.log"
+          if grep -Eq 'declaration uses .sorry.' "$RUNNER_TEMP/lake-build.log"; then
+            echo "ERROR: declaration uses sorry" >&2
+            exit 1
+          fi
+
+      - name: Audit axioms
+        run: |
+          set -euo pipefail
+          cd lean
+          env -u CI lake env lean Axioms.lean 2>&1 | tee "$RUNNER_TEMP/axioms.log"
+          python3 - Axioms.lean "$RUNNER_TEMP/axioms.log" <<'PY'
+          import re, sys
+
+          allowed = {"propext", "Classical.choice", "Quot.sound"}
+          expected = sum(
+              1 for line in open(sys.argv[1]) if line.strip().startswith("#print axioms ")
+          )
+          joined = " ".join(open(sys.argv[2]).read().splitlines())
+
+          if "sorryAx" in joined:
+              sys.exit("ERROR: sorryAx found in axioms output")
+
+          count = len(re.findall(r"does not depend on any axioms", joined))
+          for match in re.finditer(r"depends on axioms: \[([^\]]*)\]", joined):
+              count += 1
+              axioms = [a for a in re.split(r"[ ,]+", match.group(1).strip()) if a]
+              bad = [a for a in axioms if a not in allowed]
+              if bad:
+                  sys.exit(f"ERROR: disallowed axioms: {bad}")
+
+          stripped = re.sub(r"depends on axioms: \[[^\]]*\]", "", joined)
+          if "depends on axioms: [" in stripped:
+              sys.exit("ERROR: unclosed axiom list in output")
+
+          if count != expected:
+              sys.exit(f"ERROR: expected {expected} axiom reports, got {count}")
+
+          print(f"Axiom audit passed ({count}/{expected} theorems, only standard axioms).")
+          PY

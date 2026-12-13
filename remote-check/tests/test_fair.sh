@@ -27,8 +27,22 @@ if [ -z "$decider" ]; then
 fi
 [ -x "$decider" ] || { echo "heavy-queue-decider is not found" >&2; exit 2; }
 tmp="$(mktemp -d)"
-cleanup() { # the on-demand deciders of the test's lists hold their .decider.lock
-  for p in $(lsof -t "$tmp"/queue/.decider.lock "$tmp"/repo-*/.decider.lock 2>/dev/null); do kill "$p" 2>/dev/null; done
+cleanup() { # the on-demand deciders of the test's lists hold their .decider.lock and write their PID in it
+  for lock in "$tmp"/queue/.decider.lock "$tmp"/repo-*/.decider.lock; do
+    [ -f "$lock" ] || continue
+    pid="$(python3 -c '
+import fcntl, sys
+with open(sys.argv[1], "r") as f:
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f.read().strip())
+' "$lock" 2>/dev/null || true)"
+    case "$pid" in
+      ''|*[!0-9]*) ;;
+      *) kill "$pid" 2>/dev/null || true ;;
+    esac
+  done
   rm -rf "$tmp"
 }
 trap cleanup EXIT
