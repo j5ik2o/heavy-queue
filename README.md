@@ -6,7 +6,7 @@
 
 複数の作業ツリーやリポジトリから重いコマンドが同時に走ると、CPU やメモリを取り合って全体が遅くなります。`heavy-queue` はマシン全体で1つの列と1つの常駐判定役を持ち、同時実行数の上限を守りながら、リポジトリ間の公平さや優先実行を両立させます。検査コマンドをリモートホストの使い捨て Docker コンテナへ逃がす `heavy-queue-remote-check`（および Quint / Lean 向けのラッパー）も同梱しています。
 
-設計は macOS と Linux の両方で使える前提にしており、初期リリースでは macOS（`launchd`）を動作確認済み対象としています（Linux の `systemd` ユーザーユニット対応は [#30](https://github.com/j5ik2o/heavy-queue/issues/30) で進めます）。
+macOS（`launchd`）および Linux（`systemd --user`）の両方に対応しています。Linux 向けの導入・運用手順は [docs/linux-support.md](docs/linux-support.md) を参照してください。
 
 ## 仕組み
 
@@ -43,7 +43,7 @@
 
 ### heavy-queue 本体
 
-先に Rust のバイナリをビルドしてから `scripts/install.sh` を実行します（初期リリースは macOS / `launchd` で動作確認済み）。
+先に Rust のバイナリをビルドしてから `scripts/install.sh` を実行します（macOS では `launchd`、Linux では `systemd --user` を自動選択します。Linux の詳細は [docs/linux-support.md](docs/linux-support.md) を参照してください）。
 
 ```sh
 cargo build --release

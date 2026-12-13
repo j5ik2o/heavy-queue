@@ -614,11 +614,12 @@ class DeciderTest(unittest.TestCase):
     def test_install_switches_the_link_without_loading_an_agent(self) -> None:
         lib, bin_dir, agents = (self.workspace / name for name in ("lib", "bin", "agents"))
         dirs = {"HEAVY_QUEUE_LIB": str(lib), "HEAVY_QUEUE_BIN": str(bin_dir), "HEAVY_QUEUE_AGENTS": str(agents)}
-        subprocess.run(["bash", str(ROOT / "scripts/install.sh"), "--no-launchd"], env={**os.environ, **dirs},
+        subprocess.run(["bash", str(ROOT / "scripts/install.sh"), "--no-service"], env={**os.environ, **dirs},
                        check=True, capture_output=True, timeout=TIMEOUT)
         link = bin_dir / "heavy-queue"
         self.assertEqual(link.resolve(), (lib / "heavy_queue.py").resolve())
-        self.assertTrue((agents / "local.heavy-queue.decider.plist").exists())
+        expected_unit = "heavy-queue-decider.service" if sys.platform.startswith("linux") else "local.heavy-queue.decider.plist"
+        self.assertTrue((agents / expected_unit).exists())
         # The installed link finds the decider beside itself: no variable, and not on PATH.
         env = {k: v for k, v in self.env(1).items() if k != "HEAVY_QUEUE_DECIDER"}
         env["PATH"] = os.pathsep.join(

@@ -1,0 +1,14 @@
+[Unit]
+Description=heavy-queue resident decider
+After=default.target
+
+[Service]
+Type=simple
+ExecStart="@BIN@/heavy-queue-decider" run
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

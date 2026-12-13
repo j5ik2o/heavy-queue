@@ -6,7 +6,7 @@ A machine-wide queue for heavy commands (builds, test suites, formal verificatio
 
 When multiple worktrees or repositories run heavy commands at the same time, they contend for CPU and memory and slow everything down. `heavy-queue` puts them into a single machine-wide queue judged by one resident decider, enforcing the concurrency limit while balancing per-repository fairness, priority runs, and per-kind serialization. It also includes `heavy-queue-remote-check` (plus Quint and Lean wrappers) to offload repository checks to throwaway Docker containers on remote hosts.
 
-The architecture is designed for both macOS and Linux. For the initial release, macOS (`launchd`) is the verified platform; Linux `systemd` user unit support is tracked in [#30](https://github.com/j5ik2o/heavy-queue/issues/30).
+`heavy-queue` supports both macOS (`launchd`) and Linux (`systemd --user`). See [docs/linux-support.md](docs/linux-support.md) for Linux setup and operations.
 
 ## How It Works
 
@@ -43,7 +43,7 @@ An **exclusive (`--exclusive`)** ticket starts only when it reaches the head of 
 
 ### heavy-queue Core
 
-Build the Rust release binary first, then run `scripts/install.sh` (verified on macOS / `launchd` for the initial release):
+Build the Rust release binary first, then run `scripts/install.sh` (`launchd` on macOS, `systemd --user` on Linux; see [docs/linux-support.md](docs/linux-support.md) for Linux details):
 
 ```sh
 cargo build --release
