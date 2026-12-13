@@ -47,7 +47,10 @@ case "$os" in
   Darwin)
     service_file="$service_dir/local.heavy-queue.decider.plist"
     sed -e "s|@BIN@|$bin|g" -e "s|@HOME@|$HOME|g" "$root/launchd/local.heavy-queue.decider.plist.in" > "$service_file.tmp"
-    plutil -lint "$service_file.tmp" >/dev/null && mv -f "$service_file.tmp" "$service_file"
+    if command -v plutil >/dev/null 2>&1; then
+      plutil -lint "$service_file.tmp" >/dev/null
+    fi
+    mv -f "$service_file.tmp" "$service_file"
     # The resident decider starts before any run waits for it; an on-demand one gives way to it.
     if $start_service; then
       launchctl bootout "gui/$(id -u)/local.heavy-queue.decider" 2>/dev/null || true

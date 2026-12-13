@@ -1,30 +1,29 @@
 #!/bin/bash
-# Runs on the Spark host for one check, sent over ssh by heavy-queue-remote-check
+# Runs on a remote Docker host for one check, sent over ssh by heavy-queue-remote-check
 # (nothing is installed on the host). stdin is the git bundle; it goes straight
 # into the container. Everything that keeps the host safe lives here, so it still
-# holds when the ssh session from the Mac is cut:
+# holds when the ssh session from the caller is cut:
 #   - admission: at most <slots> containers of this tool on the host (flock),
 #     and MemAvailable >= container memory + floor;
 #   - a watcher that kills the container when MemAvailable drops below the floor;
 #   - the container is removed when this script ends for any reason;
 #   - a hard timeout on the container.
 # Exit codes other than the container's: 75 busy, 76 low memory, 77 no image,
-# 78 inference container not running, 79 stopped by the memory floor, 2 a bad HQRC_QUINT_HEAP_MIB.
-# The host's options in the Mac's hosts file arrive as variables:
-#   HQRC_HOST_MODE=dedicated  a host with no inference container: that check is skipped (any
-#                             other value keeps it); the free memory checks stay
+# 78 required container not running, 79 stopped by the memory floor, 2 a bad HQRC_QUINT_HEAP_MIB.
+# Host options from the caller's hosts file arrive as variables:
+#   HQRC_HOST_MODE=dedicated  skip HQRC_INFERENCE checks; keep free memory checks
+#   HQRC_INFERENCE=<names>    space-separated container names that must be running (unset: no check)
 #   HQRC_QUINT_HEAP_MIB=<n>   given to the container, where heavy-queue-quint-verify's command
 #                             reads it for Apalache's -Xmx
-# Docker may be rootful (Spark) or rootless (the AMD host); see the kache ACL below. On Docker Desktop
-# (Mac Studio) the host is macOS: the containers share the VM's memory, which only a container can
-# read, and there is no flock(1), so the slot lock is perl's flock(2) on the same open file.
+# Docker may be rootful, rootless (Linux), or Docker Desktop (macOS): on macOS containers share
+# the VM's memory (read via a container) and perl's flock(2) is used when flock(1) is absent.
 # Usage: spark-entry.sh <slots> <volume yes|no> <memory GiB> <floor GiB> <cpus>
 #        <timeout s> <image> <jobs> <watch floor GiB> [--runner <repo key> <script>]
 #        -- <inner.sh or runner script args...>
 # The watch floor is the floor the watcher uses (the same as <floor> except in tests).
-# Without --runner the container runs the image's inner.sh (fraktor-rs). With it, the
-# container runs <script> (runner.sh, sent by the Mac) and the volume is the
-# repository's own, heavy-queue-remote-check-cache-<repo key>-<slot>.
+# Without --runner the container runs the image's inner.sh. With it, the container runs
+# <script> (runner.sh, sent by the caller) and the volume is the repository's own,
+# heavy-queue-remote-check-cache-<repo key>-<slot>.
 set -uo pipefail
 slots=$1 volume=$2 mem=$3 floor=$4 cpus=$5 limit=$6 image=$7 jobs=$8 watch_floor=$9
 shift 9
@@ -55,19 +54,21 @@ if [ -n "${HQRC_QUINT_HEAP_MIB:-}" ]; then
   [[ "$HQRC_QUINT_HEAP_MIB" =~ ^[1-9][0-9]{0,6}$ ]] || { say "HQRC_QUINT_HEAP_MIB='$HQRC_QUINT_HEAP_MIB' is not a number of MiB"; exit 2; }
   heap_env=(-e "HQRC_QUINT_HEAP_MIB=$HQRC_QUINT_HEAP_MIB")
 fi
-[ "${HQRC_HOST_MODE:-spark}" = dedicated ] || for inference in ${HQRC_INFERENCE:-spark-ds41f}; do
-  if [ "$(docker inspect -f '{{.State.Running}}' "$inference" 2>/dev/null)" != true ]; then
-    say "$inference is not running; not starting here"
-    exit 78
-  fi
-done
+if [ "${HQRC_HOST_MODE:-shared}" != dedicated ] && [ -n "${HQRC_INFERENCE:-}" ]; then
+  for inference in $HQRC_INFERENCE; do
+    if [ "$(docker inspect -f '{{.State.Running}}' "$inference" 2>/dev/null)" != true ]; then
+      say "$inference is not running; not starting here"
+      exit 78
+    fi
+  done
+fi
 docker image inspect "$image" >/dev/null 2>&1 || { say "image $image missing"; exit 77; }
 
 slot=""
 for i in $(seq 1 "$slots"); do
-  exec {fd}>"$state/slot-$i.lock"
-  if lock_nb "$fd"; then slot=$i; break; fi
-  exec {fd}>&-
+  exec 8>"$state/slot-$i.lock"
+  if lock_nb 8; then slot=$i; break; fi
+  exec 8>&-
 done
 [ -n "$slot" ] || { say "all $slots slots busy"; exit 75; }
 name=$label-slot$slot
@@ -105,11 +106,11 @@ if [ "$volume" = yes ]; then
 fi
 kache_args=()
 if [ -z "$runner" ]; then
-  # fraktor-rs path only (other repos via --runner stay untouched)
+  # Default image path only (repos using --runner manage their own cache)
   if kache_is_disabled; then
     kache_args+=(-e "KACHE_DISABLED=${HQRC_KACHE_DISABLED}")
   else
-    hqrc_kache_dir="${HQRC_KACHE_LOCAL_DIR:-$HOME/.cache/fraktor-hqrc-kache}"
+    hqrc_kache_dir="${HQRC_KACHE_LOCAL_DIR:-$HOME/.cache/heavy-queue-kache}"
     mkdir -p "$hqrc_kache_dir"
     if command -v setfacl >/dev/null 2>&1; then
       host_uid="$(id -u)"
@@ -133,9 +134,9 @@ if [ -z "$runner" ]; then
       -v "${hqrc_kache_dir}:/var/cache/hqrc-kache:rw"
       -e "HQRC_KACHE_LOCAL_MOUNT=/var/cache/hqrc-kache"
     )
-    kache_remote_dir="${HQRC_KACHE_REMOTE_DIR:-$HOME/.cache/fraktor-kache-remote}"
+    kache_remote_dir="${HQRC_KACHE_REMOTE_DIR:-$HOME/.cache/heavy-queue-kache-remote}"
     if [ -d "$kache_remote_dir" ]; then
-      # Read-only reference to CI remote cache (RW mount strictly forbidden)
+      # Read-only reference to shared remote cache (RW mount strictly forbidden)
       kache_args+=(
         -v "${kache_remote_dir}:/var/cache/kache-remote:ro"
         -e "KACHE_REMOTE_MOUNT=/var/cache/kache-remote"
@@ -152,7 +153,7 @@ fi
 
 (
   # The watcher's sleep outlives a kill of this subshell; it must not keep the slot locked.
-  exec {fd}>&-
+  exec 8>&-
   while sleep 10; do
     a=$(avail_gib)
     [[ "$a" =~ ^[0-9]+$ ]] || continue

@@ -85,17 +85,29 @@ fn text(value: Option<&Value>) -> Option<String> {
 /// `isinstance(x, int)`: an integer number, or a bool.
 fn int_only(value: Option<&Value>) -> Option<i64> {
     match value? {
-        Value::Number { value, integer: true, .. } => Some(*value as i64),
+        Value::Number {
+            value,
+            integer: true,
+            ..
+        } => Some(*value as i64),
         Value::Bool(b) => Some(i64::from(*b)),
         _ => None,
     }
 }
 
-pub fn from_object(name: &str, object: &Object, started: bool, began: Option<f64>) -> Option<TicketFile> {
+pub fn from_object(
+    name: &str,
+    object: &Object,
+    started: bool,
+    began: Option<f64>,
+) -> Option<TicketFile> {
     // `data.get("requested", data.get("slots", data.get("limit")))`: a key that is present wins
     // even when it holds null.
     let kind = text(json::get(object, "kind")).filter(|k| !k.is_empty());
-    let requested = ["requested", "slots", "limit"].iter().find_map(|key| json::get(object, key).map(Some)).flatten();
+    let requested = ["requested", "slots", "limit"]
+        .iter()
+        .find_map(|key| json::get(object, key).map(Some))
+        .flatten();
     Some(TicketFile {
         name: name.into(),
         pid: integer(json::get(object, "pid"))?,
@@ -112,8 +124,12 @@ pub fn from_object(name: &str, object: &Object, started: bool, began: Option<f64
         kind: kind.clone(),
         began,
         // A kind ticket is never a priority one: a stream of priority tickets of one kind would
-        // keep a ticket of that kind that waited over an hour from starting (元帥 msg_cb335872c5c3, (b)).
-        priority: if kind.is_some() { None } else { text(json::get(object, "priority")) },
+        // keep a ticket of that kind that waited over an hour from starting.
+        priority: if kind.is_some() {
+            None
+        } else {
+            text(json::get(object, "priority"))
+        },
         ages: json::get(object, "ages") == Some(&Value::Bool(true)),
         decider: json::get(object, "decider") == Some(&Value::Bool(true)),
         confirms: json::get(object, "confirms") == Some(&Value::Bool(true)),
@@ -147,7 +163,9 @@ fn ticket_paths(directory: &Path) -> Vec<PathBuf> {
 }
 
 fn is_hidden(path: &Path) -> bool {
-    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'))
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with('.'))
 }
 
 /// The live tickets in queue order. A ticket whose lock can be taken belongs to a dead owner:
@@ -155,7 +173,9 @@ fn is_hidden(path: &Path) -> bool {
 pub fn live_tickets(directory: &Path) -> Vec<TicketFile> {
     let mut live = Vec::new();
     for path in ticket_paths(directory) {
-        let Ok(handle) = File::open(&path) else { continue };
+        let Ok(handle) = File::open(&path) else {
+            continue;
+        };
         match handle.try_lock() {
             Err(TryLockError::WouldBlock) => live.extend(read_ticket(&path)),
             Err(TryLockError::Error(_)) => {}
@@ -173,14 +193,25 @@ pub fn live_tickets(directory: &Path) -> Vec<TicketFile> {
 /// `mark_positional` does: rename the limit key to "limit", in place, padded with spaces.
 pub fn mark_positional(directory: &Path) {
     for path in ticket_paths(directory) {
-        let Ok(old) = std::fs::read(&path) else { continue };
-        let Some(object) = std::str::from_utf8(&old).ok().and_then(json::parse_object) else { continue };
-        let has_limit = json::get(&object, "requested").is_some() || json::get(&object, "slots").is_some();
+        let Ok(old) = std::fs::read(&path) else {
+            continue;
+        };
+        let Some(object) = std::str::from_utf8(&old).ok().and_then(json::parse_object) else {
+            continue;
+        };
+        let has_limit =
+            json::get(&object, "requested").is_some() || json::get(&object, "slots").is_some();
         if json::get(&object, "repo").is_some() || !has_limit {
             continue;
         }
-        let limit = json::get(&object, "requested").or_else(|| json::get(&object, "slots")).cloned().unwrap_or(Value::Null);
-        let mut renamed: Object = object.into_iter().filter(|(k, _)| k != "requested" && k != "slots").collect();
+        let limit = json::get(&object, "requested")
+            .or_else(|| json::get(&object, "slots"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let mut renamed: Object = object
+            .into_iter()
+            .filter(|(k, _)| k != "requested" && k != "slots")
+            .collect();
         renamed.retain(|(k, _)| k != "limit");
         renamed.push(("limit".into(), limit));
         let mut new = json::dump(&renamed).into_bytes();
@@ -208,8 +239,14 @@ pub fn revoke(directory: &Path, name: &str) -> std::io::Result<()> {
 pub fn drop_orphan_markers(directory: &Path) {
     for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
         let path = entry.path();
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-        let ticket = name.strip_suffix(".started").or_else(|| name.strip_suffix(".running"));
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let ticket = name
+            .strip_suffix(".started")
+            .or_else(|| name.strip_suffix(".running"));
         if let Some(ticket) = ticket.filter(|t| t.ends_with(".ticket")) {
             if !directory.join(ticket).exists() {
                 let _removed = std::fs::remove_file(&path);
@@ -229,13 +266,21 @@ mod tests {
     #[test]
     fn keys_read_as_python_reads_them() {
         let t = read(r#"{"pid": 5, "worktree": "/w", "enqueued": 1.5, "requested": null, "slots": 2, "repo": "o/r", "ages": true}"#).unwrap();
-        assert_eq!((t.requested, t.legacy, t.ages, t.decider), (None, false, true, false));
+        assert_eq!(
+            (t.requested, t.legacy, t.ages, t.decider),
+            (None, false, true, false)
+        );
         let t = read(r#"{"pid": 5, "worktree": "/w", "enqueued": 1.5, "limit": 2}"#).unwrap();
         assert_eq!((t.requested, t.legacy, t.repo), (Some(2), true, None));
-        let t = read(r#"{"pid": "5", "worktree": "/w", "enqueued": 1, "exclusive": 1, "decider": true}"#).unwrap();
+        let t = read(
+            r#"{"pid": "5", "worktree": "/w", "enqueued": 1, "exclusive": 1, "decider": true}"#,
+        )
+        .unwrap();
         assert!(t.exclusive && t.decider);
         assert_eq!(read(r#"{"worktree": "/w", "enqueued": 1}"#), None);
-        let t = read(r#"{"pid": 5, "worktree": "/w", "enqueued": 1, "repo": "o/r", "kind": "lean"}"#).unwrap();
+        let t =
+            read(r#"{"pid": 5, "worktree": "/w", "enqueued": 1, "repo": "o/r", "kind": "lean"}"#)
+                .unwrap();
         assert_eq!((t.kind.as_deref(), t.priority), (Some("lean"), None));
         let t = read(r#"{"pid": 5, "worktree": "/w", "enqueued": 1, "repo": "o/r", "kind": "", "priority": "bug:#1"}"#).unwrap();
         assert_eq!((t.kind, t.priority.as_deref()), (None, Some("bug:#1")));

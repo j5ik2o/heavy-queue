@@ -1,15 +1,15 @@
-"""The tiered rule of 2026-12-07 (元帥, msg_eb12bafbaab8), written from its text as a reference for
+"""The tiered rule, written from its specification as a reference for
 the Rust decision. It reuses the pinned rule's Ticket and limits.
 
 1. Tiers: priority, then waited over AGED_SECONDS, then the rest. Inside a tier, the ticket whose
    repository runs the fewest tickets first, the earlier one among equals; the waited-over tier
-   goes by queue position alone (元帥 msg_07be4ba44e69, option a), so none of it waits forever.
+   goes by queue position alone, so none of it waits forever.
    `aged_order="per_repo"` keeps the per-repository order there (option b, for the simulation).
    In the last tier only the repository's running tickets that are not priority tickets count, so
-   a repository's own priority tickets do not hold back its other tickets (元帥 msg_b61c9b41b546).
+   a repository's own priority tickets do not hold back its other tickets.
 2. With two slots or more, the last free slot is kept for a ticket that is not a priority ticket
    only while such a ticket waits and none of them runs, so at least one of them can run;
-   otherwise priority tickets may use every slot (元帥 msg_ba34bf024aad and msg_0e210c9356a1).
+   otherwise priority tickets may use every slot.
    With `machine == 1`, a priority ticket does not start right after a priority start while a
    ticket that waited over AGED_SECONDS waits (`last_priority` is the class of the decider's last
    start).

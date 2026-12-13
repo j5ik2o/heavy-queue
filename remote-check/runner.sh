@@ -1,17 +1,18 @@
 #!/bin/bash
 # Runs inside the throwaway container for a repository whose HEAD has
-# .heavy-queue/remote-check.toml. The Mac sends this script with every run, so it
-# is not part of any image, and fraktor-rs's image and inner.sh stay as they are.
-# Reads a git bundle on stdin, rebuilds the caller's HEAD on top of the public
-# repository, and runs the configured command in its top directory as
+# .heavy-queue/remote-check.toml (or HQRC_COMMAND). The caller sends this script
+# with every run, so it is not baked into any image.
+# Reads a git bundle on stdin, rebuilds the caller's HEAD on top of the repository,
+# and runs the configured command in its top directory as
 #   HQRC_LOCAL=1 bash -c "<command>" heavy-queue-remote-check [args...]
-# which is how the Mac runs it when it falls back.
+# which is identical to how the local fallback runs it.
 # Usage: runner.sh <clone-url> <base-sha> <head-sha> <command> [args...]
-# The last line is the sentinel the Mac side reads:
+# The last line is the sentinel the caller reads:
 #   heavy-queue-remote-check: exit <N>     the command ran and returned N
-#   heavy-queue-remote-check: setup <why>  it never ran; the Mac side falls back
-# A command that finds it cannot run in this image (heavy-queue-lean-verify, when the image's
-# prebaked Lean is not the project's) writes why to $HQRC_SETUP_REASON_FILE: that is a setup line.
+#   heavy-queue-remote-check: setup <why>  it never ran; the caller falls back locally
+# A command that finds it cannot run in this image (for example heavy-queue-lean-verify
+# when the image's prebaked Lean does not match the project) writes why to
+# $HQRC_SETUP_REASON_FILE, which becomes a setup line.
 set -uo pipefail
 url=$1 base=$2 head=$3 command=$4
 shift 4
@@ -33,7 +34,7 @@ git -c advice.detachedHead=false checkout -q --detach "$head" || setup_failed ch
 
 # The volume belongs to this repository and one slot. The build output stays at the
 # repository's own target/ (only its storage is the volume); CARGO_TARGET_DIR is
-# never set, as fixtures that run cargo metadata inherit it (fraktor-rs #1491).
+# never set, as test fixtures that run `cargo metadata` inherit it.
 if [ -d /cache ] && [ -w /cache ]; then
   mkdir -p /cache/registry /cache/git /cache/target /cache/npm /cache/uv "$HOME/.cargo" || setup_failed cache
   size_gib=$(du -s --block-size=1G /cache/target 2>/dev/null | cut -f1)

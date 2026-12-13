@@ -1,11 +1,8 @@
 # Throwaway container for `quint verify` (heavy-queue-quint-verify). Quint and Apalache are
-# the versions fraktor-rs's CI pins (.github/workflows/quint-verify.yml: quint-version,
-# apalache-version), fetched at build time so a run needs no download: the build runs one
-# `quint verify` that unpacks that Apalache into ~/.quint, and one that finds a violation, for which
-# quint fetches its Rust evaluator to print the trace. Apalache 0.62 needs Java 21. A bump is an edit of the ARGs and
-# of APALACHE_VERSION in heavy-queue-quint-verify. Nothing secret is built in. It builds on Spark (arm64)
-# and on the AMD host (amd64): node is picked by `dpkg --print-architecture`; quint, Apalache (a JVM
-# program) and the JRE of apt need no pick, and quint fetches the Rust evaluator of the platform it runs on.
+# fetched at build time so a run needs no download: the build runs one `quint verify` that
+# unpacks Apalache into ~/.quint, and one that finds a violation so quint fetches its Rust
+# evaluator. Apalache 0.62 needs Java 21. A bump is an edit of the ARGs and of APALACHE_VERSION
+# in heavy-queue-quint-verify. Nothing secret is built in. Supports arm64 and amd64.
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG NODE_VERSION=22.12.0
 ARG QUINT_VERSION=0.35.0

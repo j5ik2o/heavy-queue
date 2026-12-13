@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests of a host that runs Docker Desktop on macOS (Mac Studio): it has no /proc/meminfo and no
+# Tests of a remote host running Docker Desktop on macOS: it has no /proc/meminfo and no
 # flock(1). The free memory is the Docker Desktop VM's, read through a container, and the slot
 # lock is perl's flock on the same open file. A fake docker stands in; the locks are real.
 # Usage: bash remote-check/tests/test_macos_host.sh
@@ -66,7 +66,7 @@ entry 1 FAKE_VM_KIB=41943040; rc=$?
 [ "$rc" = 0 ] && grep -q 'slot 1,' "$tmp/out"
 check "slot 1 released: the run takes it" $?
 
-# --- The Mac's probe, run for real on a host without /proc/meminfo: the VM's free memory picks the host ---
+# --- The probe run on a host without /proc/meminfo: the VM's free memory picks the host ---
 cat > "$tmp/bin/heavy-queue" <<'EOF'
 #!/bin/bash
 [ "$1" = run ] || exit 2; shift
@@ -78,7 +78,7 @@ cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
 host=""; for a in "$@"; do case "$a" in -o|-n) ;; *) [ -z "$host" ] && [ "${prev:-}" != -o ] && host=$a ;; esac; prev=$a; done
 cmd="${*: -1}"
-# busy: a Linux host whose slots are all taken. studio: the probe runs here, as on the host, with
+# busy: a Linux host whose slots are all taken. desktop: the probe runs here, as on the host, with
 # /proc/meminfo made missing where the test machine has one.
 if [[ "$cmd" == awk* ]]; then
   echo "probe $host" >> "$FAKE_LOG"
@@ -97,26 +97,26 @@ printf '#!/bin/bash\necho "local check_pr"\n' > "$repo/scripts/check_pr.sh"
 git -C "$repo" add -A && git -C "$repo" -c user.name=t -c user.email=t@t commit -qm base
 git -C "$repo" remote add origin git@github.com:example/repo.git
 git -C "$repo" update-ref refs/remotes/origin/main HEAD
-echo 'studio 2 yes cpus=6 memory=12 mode=dedicated' > "$tmp/config/hosts"
-mac() { # FAKE_VM_KIB or empty, env...
+echo 'desktop 2 yes cpus=6 memory=12 mode=dedicated' > "$tmp/config/hosts"
+probe_run() { # FAKE_VM_KIB or empty, env...
   local kib=$1; shift
   : > "$tmp/fake.log"
   (cd "$repo" && env PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/fake.log" FAKE_VM_KIB="$kib" HQRC_CONFIG_DIR="$tmp/config" HQRC_STATE_DIR="$tmp/state" \
-    HQRC_QUEUE_DIR="$tmp/queue" FRAKTOR_CHECK_PR_LOG_DIR="$tmp/logs" HQRC_BUSY_WAIT_MAX_S=0 HQRC_NO_LOCAL_FALLBACK=1 "$@" \
-    FRAKTOR_LOCAL_RUST_PAUSE_FILE="$tmp/no-pause.json" HQRC_LOCAL_MIN_FREE_GIB=0 bash "$here/heavy-queue-remote-check" --core-only) >"$tmp/out" 2>&1
+    HQRC_QUEUE_DIR="$tmp/queue" HQRC_LOG_DIR="$tmp/logs" HQRC_DEFAULT_IMAGE=rust HQRC_BUSY_WAIT_MAX_S=0 HQRC_NO_LOCAL_FALLBACK=1 "$@" \
+    HQRC_LOCAL_PAUSE_FILE='' HQRC_LOCAL_MIN_FREE_GIB=0 bash "$here/heavy-queue-remote-check" --all) >"$tmp/out" 2>&1
 }
-mac 41943040; rc=$?
-[ "$rc" = 0 ] && grep -q 'host=studio mem=40GiB' "$tmp/out" && grep -q '^ran studio' "$tmp/fake.log" \
-  && grep -q "meminfo .*--pull never --network none .*$("$here/image-ref.sh" fraktor-rs)" "$tmp/fake.log"
-check "the Mac reads the VM's 40 GiB through the run's image and runs there" $?
-mac ""; rc=$?
-[ "$rc" = 75 ] && grep -q 'studio:ssh' "$tmp/out" && ! grep -q '^ran' "$tmp/fake.log"
+probe_run 41943040; rc=$?
+[ "$rc" = 0 ] && grep -q 'host=desktop mem=40GiB' "$tmp/out" && grep -q '^ran desktop' "$tmp/fake.log" \
+  && grep -q "meminfo .*--pull never --network none .*$("$here/image-ref.sh" rust)" "$tmp/fake.log"
+check "reads the VM's 40 GiB through the run's image and runs there" $?
+probe_run ""; rc=$?
+[ "$rc" = 75 ] && grep -q 'desktop:ssh' "$tmp/out" && ! grep -q '^ran' "$tmp/fake.log"
 check "the image is there but the free memory cannot be read: skipped like a host that does not answer" $?
-mac 41943040 FAKE_NO_IMAGE=1; rc=$?
-[ "$rc" = 75 ] && grep -q 'studio:no-image' "$tmp/out" && ! grep -q '^ran' "$tmp/fake.log" && ! grep -q '^meminfo' "$tmp/fake.log"
+probe_run 41943040 FAKE_NO_IMAGE=1; rc=$?
+[ "$rc" = 75 ] && grep -q 'desktop:no-image' "$tmp/out" && ! grep -q '^ran' "$tmp/fake.log" && ! grep -q '^meminfo' "$tmp/fake.log"
 check "no image of the run on the host (quint, lean): skipped as not a host for this run, no container started" $?
-printf '%s\n' 'busy 1 yes mode=dedicated' 'studio 2 yes cpus=6 memory=12 mode=dedicated' > "$tmp/config/hosts"
-mac 41943040 FAKE_NO_IMAGE=1 HQRC_BUSY_WAIT_MAX_S=3 HQRC_BUSY_BACKOFF_MIN_S=1 HQRC_BUSY_BACKOFF_MAX_S=1 HQRC_BUSY_JITTER_S=0; rc=$?
+printf '%s\n' 'busy 1 yes mode=dedicated' 'desktop 2 yes cpus=6 memory=12 mode=dedicated' > "$tmp/config/hosts"
+probe_run 41943040 FAKE_NO_IMAGE=1 HQRC_BUSY_WAIT_MAX_S=3 HQRC_BUSY_BACKOFF_MIN_S=1 HQRC_BUSY_BACKOFF_MAX_S=1 HQRC_BUSY_JITTER_S=0; rc=$?
 [ "$rc" = 75 ] && grep -q 'busy-wait' "$tmp/out" && grep -q 'every host busy after' "$tmp/out" && ! grep -q '^ran' "$tmp/fake.log"
 check "a host without the run's image does not cancel the wait for the busy hosts" $?
 

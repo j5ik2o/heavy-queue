@@ -56,7 +56,7 @@ def tonight(exclusive_kinds: bool) -> tuple[int, int]:
             kind = rng.choice((None, None, None, "lean", "apalache"))
             if kind:
                 kinds[name] = kind
-            queue.append(ticket(name, rng.choice(("fraktor", "takt", "fraktory")), now=now, waited=0))
+            queue.append(ticket(name, rng.choice(("alpha", "beta", "gamma")), now=now, waited=0))
             born[name] = step
         got = run_pass(queue, 5, state, kinds, now=now, exclusive_kinds=exclusive_kinds)
         for name in got:
@@ -73,12 +73,12 @@ def priority_stream(guard: str) -> str:
     """Limit 5. "A" is a Lean ticket that waited two hours. A priority Lean ticket arrives at every
     pass and every run ends before the next pass. Does A start?"""
     state, kinds = {"last_priority": False}, {"A": "lean"}
-    queue, starts = [ticket("A", "fraktor", waited=2 * AGED)], []
+    queue, starts = [ticket("A", "alpha", waited=2 * AGED)], []
     for step in range(20):
         queue = [t for t in queue if not t.started]
         name = f"P{step}"
         kinds[name] = "lean"
-        queue.append(ticket(name, "fraktor", priority=True, waited=1))
+        queue.append(ticket(name, "alpha", priority=True, waited=1))
         if guard == "no priority kind":
             queue = [dataclasses.replace(t, priority=None) if t.name.startswith("P") else t for t in queue]
         starts += run_pass(queue, 5, state, kinds)

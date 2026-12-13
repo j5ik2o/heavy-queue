@@ -1,4 +1,4 @@
-"""Kind tickets (元帥 msg_cb335872c5c3), written from its text as a reference for the Rust decision.
+"""Kind tickets, written from the specification as a reference for the Rust decision.
 
 A ticket may name a kind (`heavy-queue run --kind lean|apalache`). Two tickets of one kind never
 run at once; tickets of other kinds and tickets of no kind run beside them up to the limit. A

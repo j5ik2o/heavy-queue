@@ -70,7 +70,7 @@ theorem within_limit {i : Nat} (hs : starts machine now last ts i) (hx : ts[i]!.
   unfold lim limOf
   split <;> scalar_tac
 
-/-- 元帥 msg_cb335872c5c3. A ticket of a kind starts only while no running ticket is of that kind.
+/-- A ticket of a kind starts only while no running ticket is of that kind.
 With `one_at_a_time`, one decision starts at most one ticket, so at most one of a kind runs. -/
 theorem one_per_kind {i : Nat} (hs : starts machine now last ts i) (hx : ts[i]!.exclusive = false)
     {r : Usize} (hr : ts[i]!.repo = some r) {c : Usize} (hk : ts[i]!.kind = some c) :
@@ -129,7 +129,7 @@ theorem aged_passed_only_by_priority_or_older {i a : Nat} (hs : starts machine n
     simp only [ite_true] at hb
     exact ⟨h1, by scalar_tac⟩
 
-/-- 元帥 msg_0e210c9356a1. With two slots or more, while a ticket that is not a priority ticket
+/-- With two slots or more, while a ticket that is not a priority ticket
 waits with room and none of them runs, the last free slot does not go to a priority ticket.
 (Informal proof: then priority tickets may not take a slot, by the definition of `prioAllowed`.) -/
 theorem last_slot_kept_for_others {i a : Nat} (hs : starts machine now last ts i)
@@ -219,7 +219,7 @@ theorem some_candidate_starts (tickets : Slice Ticket) (machine : Usize) (now : 
     intro v hv
     exact hv.mpr hs
 
-/-- 元帥 msg_cb335872c5c3. A ticket whose kind runs does not hold the queue: while one waits, a
+/-- A ticket whose kind runs does not hold the queue: while one waits, a
 ticket that is not a priority ticket and has room (of another kind, or of none) means some ticket
 starts, and it is not the waiting one. (Informal proof: the ticket with room is a candidate
 whatever the priority share; `some_candidate_starts` gives a candidate that starts, and the waiting

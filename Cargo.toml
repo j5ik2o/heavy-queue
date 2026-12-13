@@ -2,6 +2,9 @@
 name = "heavy_queue"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Machine-wide fair queue and remote check runner for heavy build and verification jobs"
+repository = "https://github.com/j5ik2o/heavy-queue"
 publish = false
 
 [dependencies]

@@ -276,7 +276,7 @@ class DeciderTest(unittest.TestCase):
 
     def test_the_events_log_has_one_line_per_start_with_the_running_count_and_limit(self) -> None:
         self.set_machine_limit(2)
-        self.client_ticket(0, "prio-1", "o/fraktor", 60, priority="bug:#1")
+        self.client_ticket(0, "prio-1", "o/alpha", 60, priority="bug:#1")
         self.client_ticket(1, "other", "o/takt", 2 * 3600)
         self.decider_pass()
         lines = (self.queue / "decider-events.log").read_text().splitlines()
@@ -399,7 +399,7 @@ class DeciderTest(unittest.TestCase):
         self.assertIn("実行中: pid", listing)
         self.assertIn("順番待ち 1 番目: pid", listing)
 
-    # The tiered rule (元帥 2026-12-07): priority, then waited over an hour, then the rest.
+    # The tiered rule: priority, then waited over an hour, then the rest.
 
     def client_ticket(self, number: int, name: str, repo: str, waited: float, priority: str | None = None) -> Path:
         path = self.write_ticket(number, {
@@ -414,20 +414,20 @@ class DeciderTest(unittest.TestCase):
 
     def test_the_0405_queue_starts_the_priority_tickets_first_and_still_an_aged_one(self) -> None:
         self.set_machine_limit(4)
-        running = self.client_ticket(0, "fraktor-running", "o/fraktor", 600)
+        running = self.client_ticket(0, "alpha-running", "o/alpha", 600)
         (self.queue / (running.name + ".started")).touch()
         for number, repo in enumerate(("o/a", "o/b", "o/c"), start=1):
             self.client_ticket(number, f"aged-{repo[-1]}", repo, 2 * 3600)
-        self.client_ticket(4, "salp-2", "o/fraktor", 600, priority="bug:#1609")
-        self.client_ticket(5, "madtom-2", "o/fraktor", 600, priority="bug:#1604")
+        self.client_ticket(4, "prio-a", "o/alpha", 600, priority="bug:#1609")
+        self.client_ticket(5, "prio-b", "o/alpha", 600, priority="bug:#1604")
         self.decider_pass()
-        self.assertEqual(sorted(self.granted()), sorted(["fraktor-running", "salp-2", "madtom-2", "aged-a"]))
+        self.assertEqual(sorted(self.granted()), sorted(["alpha-running", "prio-a", "prio-b", "aged-a"]))
 
     def test_at_one_slot_priority_and_aged_tickets_take_turns(self) -> None:
         self.set_machine_limit(1)
         for number in range(3):
             self.client_ticket(2 * number, f"aged-{number}", f"o/r{number}", 2 * 3600)
-            self.client_ticket(2 * number + 1, f"prio-{number}", "o/fraktor", 60, priority="bug:#1")
+            self.client_ticket(2 * number + 1, f"prio-{number}", "o/alpha", 60, priority="bug:#1")
         order = []
         for _ in range(6):
             self.decider_pass()
@@ -449,16 +449,16 @@ class DeciderTest(unittest.TestCase):
         self.started_ticket(1, "other-running-b", "o/b")
         self.client_ticket(2, "other-c", "o/c", 60)
         self.client_ticket(3, "other-d", "o/d", 60)
-        self.client_ticket(4, "prio-1", "o/fraktor", 60, priority="bug:#1")
-        self.client_ticket(5, "prio-2", "o/fraktor", 60, priority="bug:#2")
+        self.client_ticket(4, "prio-1", "o/alpha", 60, priority="bug:#1")
+        self.client_ticket(5, "prio-2", "o/alpha", 60, priority="bug:#2")
         self.decider_pass()
         self.assertEqual(sorted(self.granted()), ["other-running-a", "other-running-b", "prio-1", "prio-2"])
 
     def test_only_priority_waiting_uses_every_slot_and_a_later_ticket_gets_the_next_one(self) -> None:
         self.set_machine_limit(2)
-        first = self.client_ticket(0, "prio-1", "o/fraktor", 60, priority="bug:#1")
-        self.client_ticket(1, "prio-2", "o/fraktor", 60, priority="bug:#2")
-        self.client_ticket(2, "prio-3", "o/fraktor", 60, priority="bug:#3")
+        first = self.client_ticket(0, "prio-1", "o/alpha", 60, priority="bug:#1")
+        self.client_ticket(1, "prio-2", "o/alpha", 60, priority="bug:#2")
+        self.client_ticket(2, "prio-3", "o/alpha", 60, priority="bug:#3")
         self.decider_pass()
         self.assertEqual(sorted(self.granted()), ["prio-1", "prio-2"])
         self.client_ticket(3, "other", "o/takt", 60)
@@ -469,18 +469,18 @@ class DeciderTest(unittest.TestCase):
         self.assertEqual(sorted(self.granted()), ["other", "prio-2"])
 
     def test_a_repository_running_only_priority_tickets_starts_its_lean_ticket_before_a_later_one(self) -> None:
-        # 元帥 msg_b61c9b41b546: outside the priority tier a repository's own priority tickets are no load.
+        # Outside the priority tier a repository's own priority tickets are no load.
         self.set_machine_limit(4)
-        self.started_ticket(0, "fraktor-prio-1", "o/fraktor", priority="bug:#1")
-        self.started_ticket(1, "fraktor-prio-2", "o/fraktor", priority="bug:#2")
+        self.started_ticket(0, "alpha-prio-1", "o/alpha", priority="bug:#1")
+        self.started_ticket(1, "alpha-prio-2", "o/alpha", priority="bug:#2")
         self.started_ticket(2, "other-running", "o/other")
-        self.client_ticket(3, "fraktor-lean", "o/fraktor", 21 * 60)
+        self.client_ticket(3, "alpha-lean", "o/alpha", 21 * 60)
         self.write_kind(3, "lean")
         self.client_ticket(4, "other-later", "o/other", 18 * 60)
         self.decider_pass()
-        self.assertEqual(sorted(self.granted()), ["fraktor-lean", "fraktor-prio-1", "fraktor-prio-2", "other-running"])
+        self.assertEqual(sorted(self.granted()), ["alpha-lean", "alpha-prio-1", "alpha-prio-2", "other-running"])
 
-    # Kind tickets (元帥 msg_cb335872c5c3): one of a kind at a time, and the others pass the one that waits.
+    # Kind tickets: one of a kind at a time, and the others pass the one that waits.
 
     def test_a_second_lean_run_waits_while_apalache_and_plain_runs_pass_it(self) -> None:
         self.set_machine_limit(5)
@@ -580,10 +580,10 @@ class DeciderTest(unittest.TestCase):
     def test_the_mixed_copy_deadlock_of_1858_clears_once_positional_tickets_are_marked(self) -> None:
         self.set_machine_limit(3)
         for number, record in enumerate([
-            {"pid": 21, "requested": None, "repo": "o/fraktor"},
-            {"pid": 22, "requested": None, "repo": "o/fraktor"},
-            {"pid": 25, "requested": None, "repo": "o/fraktor"},
-            {"pid": 26, "requested": None, "repo": "o/fraktor"},
+            {"pid": 21, "requested": None, "repo": "o/alpha"},
+            {"pid": 22, "requested": None, "repo": "o/alpha"},
+            {"pid": 25, "requested": None, "repo": "o/alpha"},
+            {"pid": 26, "requested": None, "repo": "o/alpha"},
             {"pid": 23, "requested": 3},
             {"pid": 24, "requested": None, "repo": "o/other"},
         ]):

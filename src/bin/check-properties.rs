@@ -24,11 +24,15 @@ fn running_at(ts: &[Ticket], machine: usize, p: usize) -> bool {
 }
 
 fn running(ts: &[Ticket], machine: usize) -> usize {
-    (0..ts.len()).filter(|&p| running_at(ts, machine, p)).count()
+    (0..ts.len())
+        .filter(|&p| running_at(ts, machine, p))
+        .count()
 }
 
 fn others_running(ts: &[Ticket], machine: usize) -> usize {
-    (0..ts.len()).filter(|&p| running_at(ts, machine, p) && !ts[p].priority).count()
+    (0..ts.len())
+        .filter(|&p| running_at(ts, machine, p) && !ts[p].priority)
+        .count()
 }
 
 fn aged(t: &Ticket, now: Option<u64>) -> bool {
@@ -36,7 +40,13 @@ fn aged(t: &Ticket, now: Option<u64>) -> bool {
 }
 
 fn tier(t: &Ticket, now: Option<u64>) -> usize {
-    if t.priority { 0 } else if aged(t, now) { 1 } else { 2 }
+    if t.priority {
+        0
+    } else if aged(t, now) {
+        1
+    } else {
+        2
+    }
 }
 
 /// Inside the aged tier only the queue order counts; in the priority tier the repository's running
@@ -54,14 +64,19 @@ fn load(ts: &[Ticket], machine: usize, now: Option<u64>, k: usize) -> usize {
 
 /// No running ticket is of the ticket's kind.
 fn kind_free(ts: &[Ticket], machine: usize, k: usize) -> bool {
-    ts[k].kind.is_none_or(|c| !(0..ts.len()).any(|p| running_at(ts, machine, p) && ts[p].kind == Some(c)))
+    ts[k]
+        .kind
+        .is_none_or(|c| !(0..ts.len()).any(|p| running_at(ts, machine, p) && ts[p].kind == Some(c)))
 }
 
 /// Waits, writes a repository, no exclusive ticket at or ahead, its own limit has room, and its
 /// kind does not run.
 fn has_room(ts: &[Ticket], machine: usize, k: usize) -> bool {
-    !ts[k].started && ts[k].repo.is_some() && (0..=k).all(|q| !ts[q].exclusive)
-        && running(ts, machine) < limit(machine, ts[k].requested) && kind_free(ts, machine, k)
+    !ts[k].started
+        && ts[k].repo.is_some()
+        && (0..=k).all(|q| !ts[q].exclusive)
+        && running(ts, machine) < limit(machine, ts[k].requested)
+        && kind_free(ts, machine, k)
 }
 
 fn priority_allowed(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool) -> bool {
@@ -84,8 +99,14 @@ fn key(ts: &[Ticket], machine: usize, now: Option<u64>, k: usize) -> (usize, usi
 
 fn violations(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool) -> Vec<&'static str> {
     let mut broken = Vec::new();
-    let starts: Vec<usize> = (0..ts.len()).filter(|&i| may_start(ts, i, machine, now, last)).collect();
-    let fair: Vec<usize> = starts.iter().copied().filter(|&i| !ts[i].exclusive && ts[i].repo.is_some()).collect();
+    let starts: Vec<usize> = (0..ts.len())
+        .filter(|&i| may_start(ts, i, machine, now, last))
+        .collect();
+    let fair: Vec<usize> = starts
+        .iter()
+        .copied()
+        .filter(|&i| !ts[i].exclusive && ts[i].repo.is_some())
+        .collect();
     for &i in &starts {
         let t = &ts[i];
         if t.exclusive && i != 0 {
@@ -113,7 +134,9 @@ fn violations(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool) -> Ve
                 broken.push("least_key_first");
             }
         }
-        for a in (0..ts.len()).filter(|&a| a != i && has_room(ts, machine, a) && tier(&ts[a], now) == 1) {
+        for a in
+            (0..ts.len()).filter(|&a| a != i && has_room(ts, machine, a) && tier(&ts[a], now) == 1)
+        {
             if !(ts[i].priority || (tier(&ts[i], now) == 1 && i < a)) {
                 broken.push("an_aged_ticket_is_passed_only_by_priority_or_older_aged");
             }
@@ -124,7 +147,10 @@ fn violations(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool) -> Ve
     }
     // While another ticket waits and none of them runs, the last free slot is not a priority one.
     let others_wait = (0..ts.len()).any(|a| has_room(ts, machine, a) && tier(&ts[a], now) != 0);
-    if machine >= 2 && others_wait && others_running(ts, machine) == 0 && running(ts, machine) + 1 >= machine
+    if machine >= 2
+        && others_wait
+        && others_running(ts, machine) == 0
+        && running(ts, machine) + 1 >= machine
         && fair.iter().any(|&i| ts[i].priority)
     {
         broken.push("the_last_slot_goes_to_another_ticket");
@@ -133,9 +159,17 @@ fn violations(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool) -> Ve
         broken.push("some_candidate_starts");
     }
     // A ticket whose kind runs waits; a ticket of another kind or of none, with room, still starts.
-    let blocked = (0..ts.len()).any(|a| !ts[a].started && ts[a].repo.is_some() && !kind_free(ts, machine, a));
+    let blocked =
+        (0..ts.len()).any(|a| !ts[a].started && ts[a].repo.is_some() && !kind_free(ts, machine, a));
     let other = (0..ts.len()).any(|j| {
-        has_room(ts, machine, j) && tier(&ts[j], now) != 0 && (0..ts.len()).all(|a| ts[a].started || ts[a].kind.is_none() || ts[a].kind != ts[j].kind || kind_free(ts, machine, a))
+        has_room(ts, machine, j)
+            && tier(&ts[j], now) != 0
+            && (0..ts.len()).all(|a| {
+                ts[a].started
+                    || ts[a].kind.is_none()
+                    || ts[a].kind != ts[j].kind
+                    || kind_free(ts, machine, a)
+            })
     });
     if blocked && other && fair.is_empty() {
         broken.push("kind_does_not_block_others");
@@ -149,7 +183,10 @@ fn violations(ts: &[Ticket], machine: usize, now: Option<u64>, last: bool) -> Ve
 }
 
 fn main() {
-    let count: u64 = std::env::args().nth(1).and_then(|n| n.parse().ok()).unwrap_or(200_000);
+    let count: u64 = std::env::args()
+        .nth(1)
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(200_000);
     let mut rng = Rng(0x2287_1504);
     let mut first: Vec<(&'static str, String)> = Vec::new();
     let now = 7_000_000_000_000_000u64;
@@ -171,7 +208,10 @@ fn main() {
         let last = rng.below(2) == 0;
         for name in violations(&tickets, machine, at, last) {
             if !first.iter().any(|(known, _)| *known == name) {
-                first.push((name, format!("machine {machine} now {at:?} last {last} tickets {tickets:?}")));
+                first.push((
+                    name,
+                    format!("machine {machine} now {at:?} last {last} tickets {tickets:?}"),
+                ));
             }
         }
     }

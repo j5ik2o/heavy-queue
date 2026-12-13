@@ -8,20 +8,20 @@ fails=0
 
 # origin | hostname ssh -G gives for its host | ssh host asked | clone URL | key of repos ("-" = none)
 table=(
-  # fraktor-rs's worktrees, as before: no ssh -G, the same URL and key
-  "https://github.com/j5ik2o/fraktor-ng-rs|-|-|https://github.com/j5ik2o/fraktor-ng-rs|j5ik2o/fraktor-ng-rs"
-  "https://github.com/j5ik2o/fraktor-ng-rs.git|-|-|https://github.com/j5ik2o/fraktor-ng-rs.git|j5ik2o/fraktor-ng-rs"
-  "git@github.com:j5ik2o/fraktor-ng-rs.git|-|github.com|https://github.com/j5ik2o/fraktor-ng-rs.git|j5ik2o/fraktor-ng-rs"
-  "git@github.com:j5ik2o/fraktor-ng-rs|ssh.github.com|github.com|https://github.com/j5ik2o/fraktor-ng-rs|j5ik2o/fraktor-ng-rs"
-  # a Host alias of ~/.ssh/config that resolves to github.com (fraktory's worktrees)
-  "ssh://git@j5ik2o.github.com/ideo-plus/fraktory.git|github.com|j5ik2o.github.com|https://github.com/ideo-plus/fraktory.git|ideo-plus/fraktory"
-  "ssh://git@j5ik2o.github.com:22/ideo-plus/fraktory.git|github.com|j5ik2o.github.com|https://github.com/ideo-plus/fraktory.git|ideo-plus/fraktory"
-  "ssh://j5ik2o.github.com/Ideo-Plus/Fraktory|GitHub.com|j5ik2o.github.com|https://github.com/Ideo-Plus/Fraktory|ideo-plus/fraktory"
-  "git@j5ik2o.github.com:ideo-plus/fraktory.git|github.com|j5ik2o.github.com|https://github.com/ideo-plus/fraktory.git|ideo-plus/fraktory"
-  "j5ik2o.github.com:ideo-plus/fraktory.git|github.com|j5ik2o.github.com|https://github.com/ideo-plus/fraktory.git|ideo-plus/fraktory"
-  "ssh://git@github.com/ideo-plus/fraktory.git|-|github.com|https://github.com/ideo-plus/fraktory.git|ideo-plus/fraktory"
-  # not GitHub: the Mac
-  "git@j5ik2o.github.com:ideo-plus/fraktory.git|j5ik2o.github.com|j5ik2o.github.com|-|-"
+  # Standard GitHub URLs: no ssh -G needed
+  "https://github.com/example/alpha|-|-|https://github.com/example/alpha|example/alpha"
+  "https://github.com/example/alpha.git|-|-|https://github.com/example/alpha.git|example/alpha"
+  "git@github.com:example/alpha.git|-|github.com|https://github.com/example/alpha.git|example/alpha"
+  "git@github.com:example/alpha|ssh.github.com|github.com|https://github.com/example/alpha|example/alpha"
+  # A Host alias of ~/.ssh/config that resolves to github.com
+  "ssh://git@my-gh.example/example/beta.git|github.com|my-gh.example|https://github.com/example/beta.git|example/beta"
+  "ssh://git@my-gh.example:22/example/beta.git|github.com|my-gh.example|https://github.com/example/beta.git|example/beta"
+  "ssh://my-gh.example/Example/Beta|GitHub.com|my-gh.example|https://github.com/Example/Beta|example/beta"
+  "git@my-gh.example:example/beta.git|github.com|my-gh.example|https://github.com/example/beta.git|example/beta"
+  "my-gh.example:example/beta.git|github.com|my-gh.example|https://github.com/example/beta.git|example/beta"
+  "ssh://git@github.com/example/beta.git|-|github.com|https://github.com/example/beta.git|example/beta"
+  # Not GitHub: local fallback
+  "git@my-gh.example:example/beta.git|my-gh.example|my-gh.example|-|-"
   "ssh://git@gitlab.example/o/r.git|gitlab.example|gitlab.example|-|-"
   "git@gitlab.com:o/r.git|gitlab.com|gitlab.com|-|-"
   "https://gitlab.com/o/r|-|-|-|-"

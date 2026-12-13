@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs heavy-queue-remote-check for this user on the Mac:
+# Installs heavy-queue-remote-check for the current user (Linux and macOS):
 #   ~/.local/lib/heavy-queue-remote-check/  the scripts, the Dockerfile and images/
 #   ~/.local/bin/heavy-queue-remote-check   a link to the entry
 #   ~/.config/heavy-queue-remote-check/hosts and repos  written only when missing
@@ -25,17 +25,21 @@ ln -sfn "$lib/heavy-queue-quint-verify" "$HOME/.local/bin/heavy-queue-quint-veri
 ln -sfn "$lib/heavy-queue-lean-verify" "$HOME/.local/bin/heavy-queue-lean-verify"
 if [ ! -s "$config_dir/hosts" ]; then
   cat > "$config_dir/hosts" <<'HOSTS'
-# <ssh host> <slots> <keep a build volume: yes|no>   (spark3 and spark4 run CI; never list them)
-# options after the third column, for that host only (README): cpus= memory= quint_memory= quint_heap_mib= lean_memory= mode=spark|dedicated
-spark2 2 yes
-spark1 2 no
+# <ssh host> <slots> <keep a build volume: yes|no> [options...]
+# options after the third column, for that host only (see remote-check/README.md):
+#   cpus=<n> memory=<GiB> quint_memory=<GiB> quint_heap_mib=<n> lean_memory=<GiB>
+#   mode=shared|dedicated inference=<container>
+# Example:
+# build-host-1 2 yes
+# build-host-2 2 no mode=dedicated
 HOSTS
 fi
 if [ ! -s "$config_dir/repos" ]; then
   cat > "$config_dir/repos" <<'REPOS'
-# <owner/repo> <most of its runs at once on Spark>   (a repository not listed has no limit of its own)
-ideo-plus/fraktory 1
+# <owner/repo> <max concurrent runs on remote hosts>   (unlisted repos have no per-repo cap)
+# Example:
+# owner/repo 1
 REPOS
 fi
 echo "installed: images $("$lib/image-ref.sh" --all | paste -sd ' ' -); hosts in $config_dir/hosts, limits in $config_dir/repos"
-echo "next: $lib/image.sh build   (once per tag, on each host)"
+echo "next: edit $config_dir/hosts, then run $lib/image.sh build   (once per tag, on each host)"
