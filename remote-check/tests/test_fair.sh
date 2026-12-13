@@ -6,8 +6,15 @@
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 repo_root="$(cd "$here/.." && pwd -P)"
-real="$(command -v heavy-queue 2>/dev/null || echo "$repo_root/client/heavy_queue.py")"
-[ -x "$real" ] || { echo "heavy-queue is not found" >&2; exit 2; }
+if command -v heavy-queue >/dev/null 2>&1; then
+  real="$(command -v heavy-queue)"
+  real_exec="\"$real\""
+elif [ -f "$repo_root/client/heavy_queue.py" ]; then
+  real="$repo_root/client/heavy_queue.py"
+  real_exec="python3 \"$real\""
+else
+  echo "heavy-queue is not found" >&2; exit 2
+fi
 decider="${HEAVY_QUEUE_DECIDER:-}"
 if [ -z "$decider" ]; then
   if [ -x "$repo_root/target/debug/heavy-queue-decider" ]; then
@@ -32,7 +39,7 @@ cat > "$tmp/bin/heavy-queue" <<EOF
 #!/bin/bash
 # Only the remote lists are real here; the local queue must not be reached.
 [ -n "\${HEAVY_QUEUE_DIR:-}" ] || { echo "local fallback" >> "\$FAKE_LOG"; exit 99; }
-HEAVY_QUEUE_DECIDER="$decider" exec "$real" "\$@"
+HEAVY_QUEUE_DECIDER="$decider" exec $real_exec "\$@"
 EOF
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash

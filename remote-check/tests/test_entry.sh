@@ -234,4 +234,21 @@ check_remote_kache "KACHE_DISABLED unset does not pass HQRC_KACHE_DISABLED" "$re
 setting 'command = "true"' 'image = "rust"'
 check_remote_kache "other repo (--runner) ignores KACHE_DISABLED and stays untouched" "$other" "1" "--runner example.other " "HQRC_KACHE_DISABLED="
 
+# Default-image local fallback without scripts/check_pr.sh matches inner.sh (HQRC_INNER_COMMAND or cargo test).
+nocpr="$tmp/nocpr"
+git init -q -b main "$nocpr"
+git -C "$nocpr" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+git -C "$nocpr" remote add origin git@github.com:example/nocpr.git
+git -C "$nocpr" update-ref refs/remotes/origin/main HEAD
+cat > "$tmp/bin/cargo" <<'EOF'
+#!/bin/bash
+echo "local cargo $*"
+exit 0
+EOF
+chmod +x "$tmp/bin/cargo"
+FAKE_MODE_host2=busy FAKE_MODE_host1=busy RUN_REPO="$nocpr" \
+  run "default image fallback without check_pr.sh runs cargo test" 0 "local cargo test --all" "queue local"
+FAKE_MODE_host2=busy FAKE_MODE_host1=busy RUN_REPO="$nocpr" HQRC_INNER_COMMAND='echo inner LOCAL=$HQRC_LOCAL args=$*' \
+  run "default image fallback with HQRC_INNER_COMMAND runs it" 0 "inner LOCAL=1 args=--all" "queue local"
+
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

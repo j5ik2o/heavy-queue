@@ -405,12 +405,16 @@ run_locally() {
     exec heavy-queue run "${local_queue[@]+"${local_queue[@]}"}" -- env HQRC_LOCAL=1 \
       bash -c "$command" heavy-queue-remote-check "${args[@]+"${args[@]}"}"
   fi
+  if [ -n "${HQRC_INNER_COMMAND:-}" ]; then
+    exec heavy-queue run "${priority[@]+"${priority[@]}"}" -- env HQRC_LOCAL=1 \
+      bash -c "$HQRC_INNER_COMMAND" heavy-queue-remote-check "${args[@]+"${args[@]}"}"
+  fi
   if [ -f "$repo/scripts/check_pr.sh" ]; then
     exec heavy-queue run "${priority[@]+"${priority[@]}"}" -- env HQRC_LOCAL=1 FRAKTOR_CHECK_PR_LOCAL=1 FRAKTOR_CHECK_PR_QUEUED=1 \
       bash "$repo/scripts/check_pr.sh" "${args[@]+"${args[@]}"}"
   fi
-  event "refused-local repo=$repo reason=no command configured and scripts/check_pr.sh not found"
-  exit 2
+  exec heavy-queue run "${priority[@]+"${priority[@]}"}" -- env HQRC_LOCAL=1 \
+    cargo test "${args[@]+"${args[@]}"}"
 }
 
 is_truthy "${HQRC_LOCAL_ONLY:-}" && run_locally "HQRC_LOCAL_ONLY=${HQRC_LOCAL_ONLY}"
