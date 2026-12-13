@@ -4,6 +4,7 @@
 //! non-blocking, shell-free notification hook execution. Never kills any ticket or child.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -137,9 +138,15 @@ impl StallTracker {
             keep
         });
 
+        let waiting_owners: HashSet<i64> = tickets
+            .iter()
+            .filter(|t| !t.started)
+            .map(|t| t.pid)
+            .collect();
+
         let mut events = Vec::new();
         for t in tickets.iter().filter(|t| t.started) {
-            let Some(current_cpu) = processes::descendant_cpu(table, t.pid) else {
+            let Some(current_cpu) = processes::descendant_cpu(table, t.pid, &waiting_owners) else {
                 if let Some(removed) = self.entries.remove(&t.name) {
                     if removed.stalled {
                         state_changed = true;
@@ -293,21 +300,29 @@ pub fn notify_async(cmd: &[String], queue_dir: &Path, ticket: &TicketFile, event
         ),
     ];
     let _handle = std::thread::spawn(move || {
-        let Ok(mut child) = Command::new(&program)
+        let mut command = Command::new(&program);
+        command
             .args(&args)
             .envs(envs)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
-        else {
+            .process_group(0);
+        let Ok(mut child) = command.spawn() else {
             return;
         };
+        let pgid = child.id();
         let deadline = Instant::now() + NOTIFY_TIMEOUT;
         loop {
             match child.try_wait() {
                 Ok(Some(_)) | Err(_) => return,
                 Ok(None) if Instant::now() >= deadline => {
+                    let _pg = Command::new("kill")
+                        .args(["-KILL", &format!("-{pgid}")])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
                     let _killed = child.kill();
                     let _reaped = child.wait();
                     return;
@@ -464,6 +479,40 @@ mod tests {
         assert_eq!(ev.len(), 1);
         assert!(ch);
         assert_eq!(tracker.stalled_map().get("1.ticket"), Some(&20.0));
+    }
+
+    #[test]
+    fn nested_waiting_ticket_polling_cpu_still_triggers_stall() {
+        let cfg = StallConfig {
+            threshold: Some(Duration::from_secs(10)),
+            cpu_threshold: 0.5,
+            notify_cmd: None,
+        };
+        // Outer ticket (pid 100) is running; inner ticket (pid 101) is waiting in the queue
+        // and burning small polling CPU as a child of 100.
+        let tickets = vec![
+            ticket("1.ticket", 100, true),
+            ticket("2.ticket", 101, false),
+        ];
+        let mut tracker = StallTracker::default();
+
+        let (ev, _) = tracker.observe(
+            &tickets,
+            &proc_table(&[(100, 1, 0.1), (101, 100, 0.1)]),
+            0.0,
+            &cfg,
+        );
+        assert!(ev.is_empty());
+
+        let (ev, ch) = tracker.observe(
+            &tickets,
+            &proc_table(&[(100, 1, 0.1), (101, 100, 2.0)]),
+            10.0,
+            &cfg,
+        );
+        assert_eq!(ev.len(), 1);
+        assert!(ch);
+        assert_eq!(ev[0].ticket_name, "1.ticket");
     }
 
     #[test]

@@ -114,14 +114,43 @@ pub fn parse_processes(listing: &str) -> BTreeMap<i64, Process> {
     table
 }
 
+/// Parse `utime + stime + cutime + cstime` (in seconds at 100 Hz) from Linux `/proc/<pid>/stat`.
+/// Includes reaped children's CPU time so short-lived child processes are counted between samples.
+pub fn parse_proc_stat_cpu(stat: &str) -> Option<f64> {
+    let after_comm = stat.rsplit_once(')')?.1;
+    let fields: Vec<&str> = after_comm.split_whitespace().collect();
+    // After ')': field 0 is state (#3), 11..=14 are utime (#14), stime (#15), cutime (#16), cstime (#17).
+    let ticks: u64 = fields
+        .get(11..=14)?
+        .iter()
+        .map(|f| f.parse::<u64>().ok())
+        .collect::<Option<Vec<u64>>>()?
+        .into_iter()
+        .sum();
+    Some(ticks as f64 / 100.0)
+}
+
+fn proc_stat_cpu(pid: i64) -> Option<f64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_proc_stat_cpu(&stat)
+}
+
 pub fn process_table() -> BTreeMap<i64, Process> {
-    Command::new("ps")
+    let mut table = Command::new("ps")
         .args(["-A", "-o", "pid=,ppid=,etime=,time=,comm="])
         .output()
         .ok()
         .filter(|out| out.status.success())
         .map(|out| parse_processes(&String::from_utf8_lossy(&out.stdout)))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if std::path::Path::new("/proc/self/stat").exists() {
+        for (&pid, proc) in &mut table {
+            if let Some(cpu) = proc_stat_cpu(pid) {
+                proc.cpu = Some(cpu);
+            }
+        }
+    }
+    table
 }
 
 /// Each process that runs a child other than the queue's helpers, and when its oldest such
@@ -146,24 +175,40 @@ pub fn command_starts(table: &BTreeMap<i64, Process>, now: f64) -> HashMap<i64, 
 }
 
 /// Cumulative CPU seconds per descendant pid of `owner_pid` (excluding `owner_pid` itself).
+/// Descendants in `waiting_owners` (nested waiting tickets) and their helper children are counted
+/// as 0 CPU so a nested queue waiter's polling loop never masks a stall.
 /// Returns `None` when `owner_pid` has no descendants in `table`.
-pub fn descendant_cpu(table: &BTreeMap<i64, Process>, owner_pid: i64) -> Option<HashMap<i64, f64>> {
+pub fn descendant_cpu(
+    table: &BTreeMap<i64, Process>,
+    owner_pid: i64,
+    waiting_owners: &HashSet<i64>,
+) -> Option<HashMap<i64, f64>> {
     let mut children_of: HashMap<i64, Vec<i64>> = HashMap::new();
     for (&pid, proc) in table {
         children_of.entry(proc.parent).or_default().push(pid);
     }
-    let mut stack = children_of.remove(&owner_pid)?;
+    let mut stack: Vec<(i64, bool)> = children_of
+        .remove(&owner_pid)?
+        .into_iter()
+        .map(|pid| (pid, false))
+        .collect();
     let mut seen = HashSet::from([owner_pid]);
     let mut result = HashMap::new();
-    while let Some(pid) = stack.pop() {
+    while let Some((pid, under_waiter)) = stack.pop() {
         if !seen.insert(pid) {
             continue;
         }
-        if let Some(cpu) = table.get(&pid).and_then(|p| p.cpu) {
-            result.insert(pid, cpu);
+        let is_waiter = waiting_owners.contains(&pid);
+        if let Some(proc) = table.get(&pid) {
+            let masked = is_waiter || (under_waiter && HELPER_NAMES.contains(&proc.name.as_str()));
+            if masked {
+                result.insert(pid, 0.0);
+            } else if let Some(cpu) = proc.cpu {
+                result.insert(pid, cpu);
+            }
         }
         if let Some(kids) = children_of.remove(&pid) {
-            stack.extend(kids);
+            stack.extend(kids.into_iter().map(|kid| (kid, is_waiter)));
         }
     }
     (!result.is_empty()).then_some(result)
@@ -279,12 +324,31 @@ mod tests {
              102 101 03:00 0:02.25 sleep\n\
              200 1 05:00 0:50.00 other\n",
         );
-        let cpu = descendant_cpu(&table, 100).unwrap();
+        let cpu = descendant_cpu(&table, 100, &HashSet::new()).unwrap();
         assert_eq!(cpu.get(&100), None);
         assert_eq!(cpu.get(&101), Some(&1.50));
         assert_eq!(cpu.get(&102), Some(&2.25));
         assert_eq!(cpu.get(&200), None);
-        assert_eq!(descendant_cpu(&table, 200), None);
+        assert_eq!(descendant_cpu(&table, 200, &HashSet::new()), None);
+    }
+
+    #[test]
+    fn descendant_cpu_masks_nested_waiting_ticket_owners() {
+        let table = parse_processes(
+            "100 1 05:00 0:00.10 python3\n\
+             101 100 04:00 0:05.00 python3\n\
+             102 101 00:01 0:00.50 ps\n",
+        );
+        let waiting = HashSet::from([101]);
+        let cpu = descendant_cpu(&table, 100, &waiting).unwrap();
+        assert_eq!(cpu.get(&101), Some(&0.0));
+        assert_eq!(cpu.get(&102), Some(&0.0));
+    }
+
+    #[test]
+    fn parse_proc_stat_cpu_includes_reaped_children_and_handles_parens_in_comm() {
+        let stat = "1234 (my (prog) 1) S 1 1 1 0 -1 4194304 0 0 0 0 120 30 250 50 20 0 1 0 100";
+        assert_eq!(parse_proc_stat_cpu(stat), Some(4.5));
     }
 
     fn ticket(pid: i64, repo: Option<&str>) -> TicketFile {
