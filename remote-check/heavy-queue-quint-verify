@@ -7,7 +7,7 @@
 # it ran (remote or local), its exit code and its wall time.
 #
 # Usage (from a worktree, or with --repo):
-#   heavy-queue-quint-verify [--repo DIR] -- <args of quint verify>
+#   heavy-queue-quint-verify [--repo DIR] [--allow-nested] -- <args of quint verify>
 #   e.g. heavy-queue-quint-verify -- --invariant=safety --max-steps=10 specs/queue.qnt
 #
 # The .qnt files of HEAD are checked: only commits are sent. An uncommitted or untracked .qnt
@@ -46,15 +46,30 @@ self_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
 state_dir="${HQRC_STATE_DIR:-$HOME/.local/state/heavy-queue-remote-check}"
 
 repo=""
+allow_nested=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) repo=$2; shift 2 ;;
+    --allow-nested) allow_nested=1; shift ;;
     --) shift; break ;;
     *) break ;;
   esac
 done
-[ $# -gt 0 ] || { echo "usage: heavy-queue-quint-verify [--repo DIR] -- <args of quint verify>" >&2; exit 2; }
+[ $# -gt 0 ] || { echo "usage: heavy-queue-quint-verify [--repo DIR] [--allow-nested] -- <args of quint verify>" >&2; exit 2; }
 refuse() { echo "heavy-queue-quint-verify: refused: $1" >&2; exit 2; }
+case "${HEAVY_QUEUE_ACTIVE:-}" in
+  1|true|TRUE)
+    if [ "$allow_nested" -eq 0 ]; then
+      ticket_info="${HEAVY_QUEUE_TICKET_ID:+（札: ${HEAVY_QUEUE_TICKET_ID}）}"
+      cat >&2 <<EOF
+heavy-queue-quint-verify: heavy-queue run の札の中${ticket_info}から入れ子で呼ばれました。自分の枠を待って停止するのを防ぐため実行を中断します。
+  正しい呼び方: 外側の heavy-queue run の外から単独で実行してください（例: heavy-queue-quint-verify -- <quint verify の引数>）
+  意図的に入れ子で実行する場合: heavy-queue-quint-verify --allow-nested -- <quint verify の引数>
+EOF
+      exit 2
+    fi
+    ;;
+esac
 mem_gib="${HQRC_MEMORY_GIB:-4}"
 [[ "$mem_gib" =~ ^[1-9][0-9]{0,3}$ ]] || refuse "HQRC_MEMORY_GIB='$mem_gib' is not a whole number of GiB"
 heap_mib="${HQRC_QUINT_HEAP_MIB:-$((mem_gib * 1024 - 1024))}"
@@ -89,8 +104,10 @@ tee "$work/copy" < "$work/stdout" &
 copier=$!
 t0=$SECONDS
 # Started in the background only to learn its pid: it logs its fallback as "pid=<pid> fallback".
+nested_flag=()
+[ "$allow_nested" -eq 1 ] && nested_flag=(--allow-nested)
 HQRC_PROFILE=quint HQRC_QUINT_HEAP_MIB="$heap_mib" HQRC_MEMORY_GIB="$mem_gib" HQRC_DIRTY_PATHSPEC='*.qnt' HQRC_COMMAND="$command" HQRC_IMAGE_NAME=quint HQRC_KIND=apalache \
-  "$self_dir/heavy-queue-remote-check" --repo "$repo" "$@" <&0 > "$work/stdout" &
+  "$self_dir/heavy-queue-remote-check" "${nested_flag[@]+"${nested_flag[@]}"}" --repo "$repo" "$@" <&0 > "$work/stdout" &
 entry=$!
 wait "$entry"
 rc=$?

@@ -3,7 +3,7 @@
 """heavy-queue: run a heavy command only when the machine-wide queue gives it a slot.
 
 Usage:
-    heavy-queue run [--exclusive | --kind lean|apalache | --priority <kind>:#<issue>] -- <command> [args...]
+    heavy-queue run [--exclusive | --kind lean|apalache | --priority <kind>:#<issue>] [--allow-nested] -- <command> [args...]
     heavy-queue status
 
 This copy never judges. It writes its ticket, marked "decider": true, holds the ticket's lock
@@ -31,6 +31,8 @@ SLOTS_ENV = ("HEAVY_QUEUE_SLOTS", "FRAKTOR_CHECK_PR_SLOTS")
 CONFIG_ENV = "HEAVY_QUEUE_CONFIG"
 QUEUE_DIR_ENV = ("HEAVY_QUEUE_DIR", "FRAKTOR_CHECK_PR_QUEUE_DIR")
 HELD_ENV = "HEAVY_QUEUE_HELD"
+ACTIVE_ENV = "HEAVY_QUEUE_ACTIVE"
+TICKET_ID_ENV = "HEAVY_QUEUE_TICKET_ID"
 DECIDER_ENV = "HEAVY_QUEUE_DECIDER"
 DECIDER_LOCK = ".decider.lock"
 START_LOCK = ".start.lock"
@@ -51,6 +53,10 @@ USAGE = "重い処理をマシン全体の順番待ち（上限は ~/.config/hea
 
 def count(raw: str) -> int | None:
     return int(raw) if raw.isascii() and raw.isdigit() else None
+
+
+def is_truthy(value: str | None) -> bool:
+    return (value or "").strip().lower() in ("1", "true")
 
 
 def first_set(env: Mapping[str, str], names: Sequence[str]) -> str:
@@ -124,7 +130,10 @@ def start_command(directory: Path, path: Path, command: list[str], env: Mapping[
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not started_marker(path).exists():
             return None
-        child = subprocess.Popen(command, env={**env, HELD_ENV: str(path)})
+        child = subprocess.Popen(
+            command,
+            env={**env, HELD_ENV: str(path), ACTIVE_ENV: "1", TICKET_ID_ENV: path.name},
+        )
         running_marker(path).touch()
         return child
 
@@ -282,11 +291,29 @@ def wait_for_slot(directory: Path, path: Path, requested: int | None, env: Mappi
 
 
 def run(
-    command: list[str], exclusive: bool, env: Mapping[str, str], priority: str | None = None, kind: str | None = None,
+    command: list[str],
+    exclusive: bool,
+    env: Mapping[str, str],
+    priority: str | None = None,
+    kind: str | None = None,
+    allow_nested: bool = False,
 ) -> int:
     requested = requested_slots(env)
     directory = queue_dir(env).resolve()
     parent = held_ticket(env.get(HELD_ENV, ""), directory)
+    active = is_truthy(env.get(ACTIVE_ENV))
+    if (active or parent is not None) and not allow_nested:
+        ticket_id = env.get(TICKET_ID_ENV) or (Path(env[HELD_ENV]).name if env.get(HELD_ENV) else "")
+        ticket_info = f"（札: {ticket_id}）" if ticket_id else ""
+        print(
+            f"error: heavy-queue run はすでに heavy-queue の札の中{ticket_info}から入れ子で呼ばれました。"
+            "自分の枠を待って停止するのを防ぐため実行を中断します。\n"
+            "  そのまま実行する場合: heavy-queue run を付けずにコマンドを直接実行してください\n"
+            "  別枠で実行する場合: 外側の heavy-queue run の外から単独で実行してください\n"
+            "  意図的に入れ子で実行する場合: heavy-queue run --allow-nested -- <コマンド>",
+            file=sys.stderr,
+        )
+        return 2
     if parent is not None:
         if exclusive and not parent.get("exclusive"):
             raise SystemExit(
@@ -348,6 +375,10 @@ def main() -> int:
         "--priority", metavar="<種類>:#<番号>",
         help="普通の札より先に始める。理由を書く（例：bug:#1510）。status に出る",
     )
+    run_parser.add_argument(
+        "--allow-nested", action="store_true",
+        help="すでに heavy-queue run の札の中にいる状態からの入れ子実行を明示的に許可する",
+    )
     run_parser.add_argument("command", nargs=argparse.REMAINDER)
     subcommands.add_parser("status", help="実行中と順番待ちの札を表示する")
     args = parser.parse_args()
@@ -366,7 +397,7 @@ def main() -> int:
         # A stream of priority tickets of one kind would keep a ticket of that kind that waited
         # over an hour from starting (scripts/simulate_kinds.py).
         parser.error("--kind と --priority は併用できません")
-    return run(command, args.exclusive, os.environ, args.priority, args.kind)
+    return run(command, args.exclusive, os.environ, args.priority, args.kind, args.allow_nested)
 
 
 if __name__ == "__main__":

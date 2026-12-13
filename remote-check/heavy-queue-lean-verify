@@ -8,7 +8,7 @@
 # where it ran (remote or local), its exit code and its wall time.
 #
 # Usage (from a worktree, or with --repo):
-#   heavy-queue-lean-verify [--repo DIR] --dir <Lean dir> [--axioms <file>]... -- [args of lake build]
+#   heavy-queue-lean-verify [--repo DIR] [--allow-nested] --dir <Lean dir> [--axioms <file>]... -- [args of lake build]
 #   e.g. heavy-queue-lean-verify --dir lean --axioms Axioms.lean -- HeavyQueue
 #
 # <Lean dir> is the directory of lean-toolchain and lake-manifest.json, from the top of the
@@ -40,19 +40,33 @@ set -uo pipefail
 unset CDPATH
 self_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
 state_dir="${HQRC_STATE_DIR:-$HOME/.local/state/heavy-queue-remote-check}"
-usage="usage: heavy-queue-lean-verify [--repo DIR] --dir <Lean dir> [--axioms <file>]... -- [args of lake build]"
+usage="usage: heavy-queue-lean-verify [--repo DIR] [--allow-nested] --dir <Lean dir> [--axioms <file>]... -- [args of lake build]"
 
 refuse() { echo "heavy-queue-lean-verify: refused: $1" >&2; exit 2; }
-repo="" dir="" axioms=()
+repo="" dir="" axioms=() allow_nested=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) repo=${2-}; shift 2 || refuse "$usage" ;;
     --dir) dir=${2-}; shift 2 || refuse "$usage" ;;
     --axioms) axioms+=("${2-}"); shift 2 || refuse "$usage" ;;
+    --allow-nested) allow_nested=1; shift ;;
     --) shift; break ;;
     *) refuse "$usage" ;;
   esac
 done
+case "${HEAVY_QUEUE_ACTIVE:-}" in
+  1|true|TRUE)
+    if [ "$allow_nested" -eq 0 ]; then
+      ticket_info="${HEAVY_QUEUE_TICKET_ID:+（札: ${HEAVY_QUEUE_TICKET_ID}）}"
+      cat >&2 <<EOF
+heavy-queue-lean-verify: heavy-queue run の札の中${ticket_info}から入れ子で呼ばれました。自分の枠を待って停止するのを防ぐため実行を中断します。
+  正しい呼び方: 外側の heavy-queue run の外から単独で実行してください（例: heavy-queue-lean-verify --dir <Lean dir> -- <lake build の引数>）
+  意図的に入れ子で実行する場合: heavy-queue-lean-verify --allow-nested --dir <Lean dir> -- <lake build の引数>
+EOF
+      exit 2
+    fi
+    ;;
+esac
 [ -n "$dir" ] || refuse "--dir is required; $usage"
 mem_gib="${HQRC_MEMORY_GIB:-8}"
 [[ "$mem_gib" =~ ^[1-9][0-9]{0,3}$ ]] || refuse "HQRC_MEMORY_GIB='$mem_gib' is not a whole number of GiB"
@@ -139,8 +153,10 @@ tee "$work/copy" < "$work/stdout" &
 copier=$!
 t0=$SECONDS
 # Started in the background only to learn its pid: it logs its fallback as "pid=<pid> fallback".
+nested_flag=()
+[ "$allow_nested" -eq 1 ] && nested_flag=(--allow-nested)
 HQRC_PROFILE=lean HQRC_MEMORY_GIB="$mem_gib" HQRC_DIRTY_PATHSPEC="$dir" HQRC_COMMAND="$command" HQRC_IMAGE_NAME=lean HQRC_KIND=lean \
-  "$self_dir/heavy-queue-remote-check" --repo "$repo" "$@" <&0 > "$work/stdout" &
+  "$self_dir/heavy-queue-remote-check" "${nested_flag[@]+"${nested_flag[@]}"}" --repo "$repo" "$@" <&0 > "$work/stdout" &
 entry=$!
 wait "$entry"
 rc=$?

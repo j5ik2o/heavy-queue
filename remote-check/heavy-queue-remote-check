@@ -16,7 +16,7 @@
 # call it again.
 #
 # Usage (from a worktree, or with --repo):
-#   heavy-queue-remote-check [--repo DIR] [--priority <kind>:#<issue>] [args of the check...]
+#   heavy-queue-remote-check [--repo DIR] [--priority <kind>:#<issue>] [--allow-nested] [args of the check...]
 #   heavy-queue-remote-check status
 #
 # The local side waits in its own heavy-queue list (HQRC_QUEUE_DIR below, limit =
@@ -251,12 +251,13 @@ if [ "${1:-}" = status ]; then
   exit 0
 fi
 
-repo="" priority=()
+repo="" priority=() allow_nested=0
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) repo=$2; shift 2 ;;
     --priority) priority=(--priority "$2"); shift 2 ;;
+    --allow-nested) allow_nested=1; shift ;;
     *) args+=("$1"); shift ;;
   esac
 done
@@ -282,6 +283,16 @@ require_uint HQRC_LOCAL_MIN_FREE_GIB "$local_min_free_gib"
 
 if [ "${HQRC_LOCAL:-}" = 1 ]; then
   echo "heavy-queue-remote-check: called from inside a check (HQRC_LOCAL=1); with HQRC_LOCAL=1 the command must run its checks itself" >&2
+  exit 2
+fi
+if [ -z "${HQRC_DISPATCH:-}" ] && [ "$allow_nested" -eq 0 ] && is_truthy "${HEAVY_QUEUE_ACTIVE:-}"; then
+  ticket_info="${HEAVY_QUEUE_TICKET_ID:+（札: ${HEAVY_QUEUE_TICKET_ID}）}"
+  event "refused repo=$repo reason=nested inside heavy-queue run${HEAVY_QUEUE_TICKET_ID:+ (ticket=$HEAVY_QUEUE_TICKET_ID)}"
+  cat >&2 <<EOF
+heavy-queue-remote-check: heavy-queue run の札の中${ticket_info}から入れ子で呼ばれました。自分の枠を待って停止するのを防ぐため実行を中断します。
+  正しい呼び方: 外側の heavy-queue run の外から単独で実行してください（例: nohup heavy-queue-remote-check ... &）
+  意図的に入れ子で実行する場合: heavy-queue-remote-check --allow-nested ...
+EOF
   exit 2
 fi
 
@@ -401,19 +412,21 @@ run_locally() {
   event "fallback repo=$repo reason=$1"
   # The remote ticket is released by now; run locally in the machine's heavy-queue.
   unset HEAVY_QUEUE_DIR HEAVY_QUEUE_CONFIG HEAVY_QUEUE_SLOTS HQRC_DISPATCH
+  local nested_flag=()
+  [ "$allow_nested" -eq 1 ] && nested_flag=(--allow-nested)
   if [ -n "$command" ]; then
-    exec heavy-queue run "${local_queue[@]+"${local_queue[@]}"}" -- env HQRC_LOCAL=1 \
+    exec heavy-queue run "${nested_flag[@]+"${nested_flag[@]}"}" "${local_queue[@]+"${local_queue[@]}"}" -- env HQRC_LOCAL=1 \
       bash -c "$command" heavy-queue-remote-check "${args[@]+"${args[@]}"}"
   fi
   if [ -n "${HQRC_INNER_COMMAND:-}" ]; then
-    exec heavy-queue run "${priority[@]+"${priority[@]}"}" -- env HQRC_LOCAL=1 \
+    exec heavy-queue run "${nested_flag[@]+"${nested_flag[@]}"}" "${priority[@]+"${priority[@]}"}" -- env HQRC_LOCAL=1 \
       bash -c "$HQRC_INNER_COMMAND" heavy-queue-remote-check "${args[@]+"${args[@]}"}"
   fi
   if [ -f "$repo/scripts/check_pr.sh" ]; then
-    exec heavy-queue run "${priority[@]+"${priority[@]}"}" -- env HQRC_LOCAL=1 FRAKTOR_CHECK_PR_LOCAL=1 FRAKTOR_CHECK_PR_QUEUED=1 \
+    exec heavy-queue run "${nested_flag[@]+"${nested_flag[@]}"}" "${priority[@]+"${priority[@]}"}" -- env HQRC_LOCAL=1 FRAKTOR_CHECK_PR_LOCAL=1 FRAKTOR_CHECK_PR_QUEUED=1 \
       bash "$repo/scripts/check_pr.sh" "${args[@]+"${args[@]}"}"
   fi
-  exec heavy-queue run "${priority[@]+"${priority[@]}"}" -- env HQRC_LOCAL=1 \
+  exec heavy-queue run "${nested_flag[@]+"${nested_flag[@]}"}" "${priority[@]+"${priority[@]}"}" -- env HQRC_LOCAL=1 \
     cargo test "${args[@]+"${args[@]}"}"
 }
 
@@ -444,7 +457,7 @@ if [ -z "${HQRC_DISPATCH:-}" ]; then
   # Wait in the remote list, then come back here to dispatch while holding it.
   printf '%s\n' "$(printf '%s\n' "$host_table" | awk '{s+=$2} END{print s+0}')" > "$config_dir/slots"
   result="$(mktemp "$state_dir/result.XXXXXX")"
-  wait_remote=(env -u HEAVY_QUEUE_HELD HEAVY_QUEUE_DIR="$queue_dir" HEAVY_QUEUE_CONFIG="$config_dir/slots" \
+  wait_remote=(env -u HEAVY_QUEUE_HELD -u HEAVY_QUEUE_ACTIVE -u HEAVY_QUEUE_TICKET_ID HEAVY_QUEUE_DIR="$queue_dir" HEAVY_QUEUE_CONFIG="$config_dir/slots" \
     HQRC_DISPATCH="$result" heavy-queue run "${priority[@]+"${priority[@]}"}" -- \
     "$self_dir/heavy-queue-remote-check" --repo "$repo" "${args[@]+"${args[@]}"}")
   # A repository with a limit holds a ticket of its own list while it waits in the shared one.
@@ -457,7 +470,7 @@ if [ -z "${HQRC_DISPATCH:-}" ]; then
     fi
     gate="$(dirname "$queue_dir")/repo-$repo_key"
     mkdir -p "$gate" && printf '%s\n' "$cap" > "$gate.slots"
-    wait_remote=(env -u HEAVY_QUEUE_HELD HEAVY_QUEUE_DIR="$gate" HEAVY_QUEUE_CONFIG="$gate.slots" \
+    wait_remote=(env -u HEAVY_QUEUE_HELD -u HEAVY_QUEUE_ACTIVE -u HEAVY_QUEUE_TICKET_ID HEAVY_QUEUE_DIR="$gate" HEAVY_QUEUE_CONFIG="$gate.slots" \
       heavy-queue run "${priority[@]+"${priority[@]}"}" -- "${wait_remote[@]}")
   fi
   "${wait_remote[@]}"
