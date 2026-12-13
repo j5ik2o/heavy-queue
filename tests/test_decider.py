@@ -71,7 +71,10 @@ class DeciderTest(unittest.TestCase):
     def env(self, slots: int | None = None) -> dict[str, str]:
         env = {
             k: v for k, v in os.environ.items()
-            if k not in ("HEAVY_QUEUE_SLOTS", "HEAVY_QUEUE_HELD", "FRAKTOR_CHECK_PR_SLOTS", "FRAKTOR_CHECK_PR_QUEUE_DIR")
+            if k not in (
+                "HEAVY_QUEUE_SLOTS", "HEAVY_QUEUE_HELD", "HEAVY_QUEUE_ACTIVE", "HEAVY_QUEUE_TICKET_ID",
+                "FRAKTOR_CHECK_PR_SLOTS", "FRAKTOR_CHECK_PR_QUEUE_DIR",
+            )
         }
         env.update(HEAVY_QUEUE_DIR=str(self.queue), HEAVY_QUEUE_CONFIG=str(self.config), HEAVY_QUEUE_DECIDER=str(DECIDER))
         if slots is not None:
@@ -542,7 +545,7 @@ class DeciderTest(unittest.TestCase):
         repo = self.repository("a")
         for outer, inner, code in (((), ("--kind", "lean"), 2), (("--kind", "lean"), ("--kind", "lean"), 0),
                                    (("--kind", "apalache"), ("--kind", "lean"), 2), (("--kind", "lean"), (), 0)):
-            nested = [sys.executable, str(CLIENT), "run", *inner, "--", sys.executable, "-c", "pass"]
+            nested = [sys.executable, str(CLIENT), "run", "--allow-nested", *inner, "--", sys.executable, "-c", "pass"]
             done = subprocess.run(
                 [sys.executable, str(CLIENT), "run", *outer, "--", *nested],
                 env=self.env(), cwd=repo, capture_output=True, text=True, timeout=TIMEOUT,
