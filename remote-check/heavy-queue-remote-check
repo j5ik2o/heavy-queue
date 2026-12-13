@@ -218,11 +218,12 @@ hosts() {
 }
 
 # A host's free memory in GiB. Docker Desktop on macOS (Mac Studio) has no /proc/meminfo: its
-# containers share the VM's memory, which a container of the run's image reads. A host without
-# that image prints nothing, and is skipped as one that does not answer.
+# containers share the VM's memory, which a container of the run's image reads. Such a host
+# without that image (quint and lean on Mac Studio) prints no-image: it is not a host for this
+# run, and counts neither as busy nor as refusing, so it does not cancel the wait for busy hosts.
 mem_probe() { # <image>
   local awk_gib="awk '/^MemAvailable/{printf \"%d\", \$2/1048576}'"
-  printf '%s' "$awk_gib /proc/meminfo 2>/dev/null || docker run --rm --pull never --network none --entrypoint cat $1 /proc/meminfo 2>/dev/null | $awk_gib"
+  printf '%s' "$awk_gib /proc/meminfo 2>/dev/null || if docker image inspect $1 >/dev/null 2>&1; then docker run --rm --pull never --network none --entrypoint cat $1 /proc/meminfo 2>/dev/null | $awk_gib; else echo no-image; fi"
 }
 
 if [ "${1:-}" = status ]; then
@@ -465,6 +466,7 @@ while :; do
   while read -r h slots volume mem hcpus heap mode; do
     [ -n "$h" ] || continue
     a="$(ssh -n "${ssh_opts[@]}" "$h" "$(mem_probe "$image")" 2>/dev/null)"
+    if [ "$a" = no-image ]; then reasons+=("$h:no-image"); continue; fi
     if [ -z "$a" ]; then reasons+=("$h:ssh"); non_busy_count=$((non_busy_count + 1)); continue; fi
     if [ "$a" -lt $((mem + floor_gib)) ]; then reasons+=("$h:mem=${a}GiB"); non_busy_count=$((non_busy_count + 1)); continue; fi
     candidates+=("$a $h $slots $volume $mem $hcpus $heap $mode")
