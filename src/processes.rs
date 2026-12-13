@@ -10,8 +10,14 @@ const UNQUEUED_NAMES: [&str; 2] = ["cargo", "rustc"];
 /// What a queue process starts by itself while it waits; such a child is not its command.
 const HELPER_NAMES: [&str; 3] = ["ps", "git", "lsof"];
 
-/// Parent pid, executable name, and seconds since it began.
-pub type Process = (i64, String, Option<f64>);
+/// Parent pid, executable name, elapsed seconds since start, and cumulative CPU seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Process {
+    pub parent: i64,
+    pub name: String,
+    pub elapsed: Option<f64>,
+    pub cpu: Option<f64>,
+}
 
 /// ps etime, [[dd-]hh:]mm:ss.
 pub fn elapsed_seconds(raw: &str) -> Option<f64> {
@@ -29,26 +35,59 @@ pub fn elapsed_seconds(raw: &str) -> Option<f64> {
     Some((whole_days * 86400 + parts.iter().fold(0, |acc, part| acc * 60 + part)) as f64)
 }
 
-/// `line.split(None, 3)` when it gives four fields.
-fn split_fields(line: &str) -> Option<[&str; 4]> {
+/// ps time (cputime), [[dd-]hh:]mm:ss[.cc] (covers both BSD ps on macOS and procps ps on Linux).
+pub fn cpu_seconds(raw: &str) -> Option<f64> {
+    let (days, clock) = raw.rsplit_once('-').unwrap_or(("", raw));
+    let digits = |s: &str| {
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<u64>().ok())
+            .flatten()
+    };
+    let whole_days = if days.is_empty() { 0 } else { digits(days)? };
+    let mut parts: Vec<&str> = clock.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    let last = parts.pop()?;
+    let (sec_str, frac) = match last.split_once('.') {
+        Some((s, f)) => {
+            if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let frac_val: f64 = format!("0.{f}").parse().ok()?;
+            (s, frac_val)
+        }
+        None => (last, 0.0),
+    };
+    let sec = digits(sec_str)?;
+    let mut acc: u64 = 0;
+    for part in parts {
+        acc = acc * 60 + digits(part)?;
+    }
+    let total_whole = whole_days * 86400 + acc * 60 + sec;
+    Some(total_whole as f64 + frac)
+}
+
+/// `line.split(None, 4)` when it gives five fields.
+fn split_fields(line: &str) -> Option<[&str; 5]> {
     let mut rest = line.trim_start();
-    let mut fields = [""; 4];
-    for field in fields.iter_mut().take(3) {
+    let mut fields = [""; 5];
+    for field in fields.iter_mut().take(4) {
         let end = rest.find(char::is_whitespace)?;
         *field = &rest[..end];
         rest = rest[end..].trim_start();
     }
     (!rest.is_empty()).then(|| {
-        fields[3] = rest;
+        fields[4] = rest;
         fields
     })
 }
 
-/// The lines of ps -o pid=,ppid=,etime=,comm=.
+/// The lines of ps -o pid=,ppid=,etime=,time=,comm=.
 pub fn parse_processes(listing: &str) -> BTreeMap<i64, Process> {
     let mut table = BTreeMap::new();
     for line in listing.lines() {
-        let Some([pid, parent, etime, command]) = split_fields(line) else {
+        let Some([pid, parent, etime, cputime, command]) = split_fields(line) else {
             continue;
         };
         let ascii = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
@@ -62,14 +101,22 @@ pub fn parse_processes(listing: &str) -> BTreeMap<i64, Process> {
         let bare = command.strip_prefix('(').unwrap_or(command);
         let bare = bare.strip_suffix(')').unwrap_or(bare);
         let name = bare.rsplit('/').next().unwrap_or(bare).to_string();
-        table.insert(pid, (parent, name, elapsed_seconds(etime)));
+        table.insert(
+            pid,
+            Process {
+                parent,
+                name,
+                elapsed: elapsed_seconds(etime),
+                cpu: cpu_seconds(cputime),
+            },
+        );
     }
     table
 }
 
 pub fn process_table() -> BTreeMap<i64, Process> {
     Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid=,etime=,comm="])
+        .args(["-A", "-o", "pid=,ppid=,etime=,time=,comm="])
         .output()
         .ok()
         .filter(|out| out.status.success())
@@ -81,14 +128,14 @@ pub fn process_table() -> BTreeMap<i64, Process> {
 /// child began.
 pub fn command_starts(table: &BTreeMap<i64, Process>, now: f64) -> HashMap<i64, Option<f64>> {
     let mut starts: HashMap<i64, Option<f64>> = HashMap::new();
-    for (parent, name, elapsed) in table.values() {
-        if HELPER_NAMES.contains(&name.as_str()) {
+    for p in table.values() {
+        if HELPER_NAMES.contains(&p.name.as_str()) {
             continue;
         }
-        let began = elapsed.map(|e| now - e);
-        let known = starts.get(parent).copied().unwrap_or(began);
+        let began = p.elapsed.map(|e| now - e);
+        let known = starts.get(&p.parent).copied().unwrap_or(began);
         starts.insert(
-            *parent,
+            p.parent,
             match (began, known) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 _ => None,
@@ -96,6 +143,30 @@ pub fn command_starts(table: &BTreeMap<i64, Process>, now: f64) -> HashMap<i64, 
         );
     }
     starts
+}
+
+/// Cumulative CPU seconds per descendant pid of `owner_pid` (excluding `owner_pid` itself).
+/// Returns `None` when `owner_pid` has no descendants in `table`.
+pub fn descendant_cpu(table: &BTreeMap<i64, Process>, owner_pid: i64) -> Option<HashMap<i64, f64>> {
+    let mut children_of: HashMap<i64, Vec<i64>> = HashMap::new();
+    for (&pid, proc) in table {
+        children_of.entry(proc.parent).or_default().push(pid);
+    }
+    let mut stack = children_of.remove(&owner_pid)?;
+    let mut seen = HashSet::from([owner_pid]);
+    let mut result = HashMap::new();
+    while let Some(pid) = stack.pop() {
+        if !seen.insert(pid) {
+            continue;
+        }
+        if let Some(cpu) = table.get(&pid).and_then(|p| p.cpu) {
+            result.insert(pid, cpu);
+        }
+        if let Some(kids) = children_of.remove(&pid) {
+            stack.extend(kids);
+        }
+    }
+    (!result.is_empty()).then_some(result)
 }
 
 /// An older copy writes no marker, so its ticket counts as started while its owner runs a child.
@@ -121,16 +192,16 @@ pub fn unqueued(table: &BTreeMap<i64, Process>, owners: &HashSet<i64>) -> Vec<i6
     let heavy = |pid: i64| {
         table
             .get(&pid)
-            .is_some_and(|p| UNQUEUED_NAMES.contains(&p.1.as_str()))
+            .is_some_and(|p| UNQUEUED_NAMES.contains(&p.name.as_str()))
     };
     let mut found = Vec::new();
     for (&pid, process) in table {
-        if !heavy(pid) || heavy(process.0) {
+        if !heavy(pid) || heavy(process.parent) {
             continue;
         }
-        let (mut ancestor, mut seen) = (process.0, HashSet::new());
+        let (mut ancestor, mut seen) = (process.parent, HashSet::new());
         while ancestor > 1 && !owners.contains(&ancestor) && seen.insert(ancestor) {
-            ancestor = table.get(&ancestor).map_or(0, |p| p.0);
+            ancestor = table.get(&ancestor).map_or(0, |p| p.parent);
         }
         if !owners.contains(&ancestor) {
             found.push(pid);
@@ -163,13 +234,57 @@ mod tests {
     #[test]
     fn ps_lines_read_as_python_reads_them() {
         let table = parse_processes(
-            "  10     1  01-02:03:04 /usr/bin/cargo\n 11 10 05:06 (rustc)\n12 x 00:01 ps\n",
+            "  10     1  01-02:03:04 0:12.34 /usr/bin/cargo\n 11 10 05:06 00:01:02 (rustc)\n12 x 00:01 0:00.00 ps\n",
         );
-        assert_eq!(table[&10], (1, "cargo".into(), Some(93784.0)));
-        assert_eq!(table[&11], (10, "rustc".into(), Some(306.0)));
+        assert_eq!(
+            table[&10],
+            Process {
+                parent: 1,
+                name: "cargo".into(),
+                elapsed: Some(93784.0),
+                cpu: Some(12.34),
+            }
+        );
+        assert_eq!(
+            table[&11],
+            Process {
+                parent: 10,
+                name: "rustc".into(),
+                elapsed: Some(306.0),
+                cpu: Some(62.0),
+            }
+        );
         assert!(!table.contains_key(&12));
         assert_eq!(unqueued(&table, &HashSet::new()), vec![10]);
         assert_eq!(elapsed_seconds("1:2:3:4"), None);
+    }
+
+    #[test]
+    fn cpu_seconds_parses_bsd_and_procps_formats() {
+        assert_eq!(cpu_seconds("0:00.07"), Some(0.07));
+        assert_eq!(cpu_seconds("155:14.89"), Some(155.0 * 60.0 + 14.89));
+        assert_eq!(cpu_seconds("00:00:00"), Some(0.0));
+        assert_eq!(cpu_seconds("01:02:03"), Some(3723.0));
+        assert_eq!(cpu_seconds("2-01:02:03"), Some(2.0 * 86400.0 + 3723.0));
+        assert_eq!(cpu_seconds("1:2:3:4"), None);
+        assert_eq!(cpu_seconds("0:00."), None);
+        assert_eq!(cpu_seconds("abc"), None);
+    }
+
+    #[test]
+    fn descendant_cpu_collects_entire_child_tree_excluding_owner() {
+        let table = parse_processes(
+            "100 1 05:00 0:10.00 python3\n\
+             101 100 04:00 0:01.50 sh\n\
+             102 101 03:00 0:02.25 sleep\n\
+             200 1 05:00 0:50.00 other\n",
+        );
+        let cpu = descendant_cpu(&table, 100).unwrap();
+        assert_eq!(cpu.get(&100), None);
+        assert_eq!(cpu.get(&101), Some(&1.50));
+        assert_eq!(cpu.get(&102), Some(&2.25));
+        assert_eq!(cpu.get(&200), None);
+        assert_eq!(descendant_cpu(&table, 200), None);
     }
 
     fn ticket(pid: i64, repo: Option<&str>) -> TicketFile {
@@ -194,7 +309,7 @@ mod tests {
 
     #[test]
     fn a_waiting_owners_helpers_are_not_its_command() {
-        let table = parse_processes("20 1 01:00 python3\n21 20 00:05 ps\n22 20 00:03 git\n23 1 02:00 python3\n24 23 00:10 cargo\n");
+        let table = parse_processes("20 1 01:00 0:00.10 python3\n21 20 00:05 0:00.01 ps\n22 20 00:03 0:00.01 git\n23 1 02:00 0:00.20 python3\n24 23 00:10 0:01.00 cargo\n");
         let starts = command_starts(&table, 1000.0);
         assert!(!starts.contains_key(&20));
         assert_eq!(starts[&23], Some(990.0));

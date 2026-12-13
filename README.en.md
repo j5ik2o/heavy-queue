@@ -129,6 +129,9 @@ Prints the concurrency limit, config and queue paths, decider PID, running and w
 | `HEAVY_QUEUE_CONFIG` | `~/.config/heavy-queue/slots` | Concurrency limit file |
 | `HEAVY_QUEUE_SLOTS` | unset | Lower the concurrency limit for this run only (integer >= 1; legacy alias: `FRAKTOR_CHECK_PR_SLOTS`) |
 | `HEAVY_QUEUE_DECIDER` | auto-detected | Explicit path to `heavy-queue-decider` |
+| `HEAVY_QUEUE_STALL_SECONDS` | `900` (15 min) | Seconds of near-zero child CPU activity before a running ticket is marked stalled (`0` disables) |
+| `HEAVY_QUEUE_STALL_CPU_SECONDS` | `0.5` | Cumulative child CPU delta (seconds) at or below which a ticket counts as inactive |
+| `HEAVY_QUEUE_STALL_NOTIFY_CMD` | unset | Optional command invoked asynchronously once per stall detection (executed directly without a shell; metadata passed via `HEAVY_QUEUE_*` env vars) |
 
 `HEAVY_QUEUE_CONFIG` is read by the decider. The LaunchAgent's resident decider reads the default `~/.config/heavy-queue/slots`.
 
@@ -202,7 +205,7 @@ The decision logic (`src/decide.rs`) is isolated as a pure module with no I/O an
 
 | Log | Path | Contents |
 |---|---|---|
-| Decider event log | `~/.cache/heavy-queue/queue/decider-events.log` | One line per `start`, `skip`, or `take-back`. Rotates to `.1` past 10 MB (located inside `HEAVY_QUEUE_DIR` if overridden) |
+| Decider event log | `~/.cache/heavy-queue/queue/decider-events.log` | One line per `start`, `skip`, `take-back`, or `stalled`. Rotates to `.1` past 10 MB (located inside `HEAVY_QUEUE_DIR` if overridden) |
 | Resident decider stderr | `~/Library/Logs/heavy-queue-decider.log` | Error output from the macOS LaunchAgent `heavy-queue-decider` |
 | On-demand decider log | `<queue-dir>/.decider.log` | Output from a client-spawned on-demand decider |
 | remote-check event log | `~/.local/state/heavy-queue-remote-check/events.log` | Remote run starts, completions, host skips, and local fallback reasons |
@@ -215,13 +218,13 @@ The decision logic (`src/decide.rs`) is isolated as a pure module with no I/O an
    heavy-queue status
    ```
    If it reports that no decider is running, inspect `launchctl print gui/$(id -u)/local.heavy-queue.decider` and `~/Library/Logs/heavy-queue-decider.log`.
-2. **Inspect a running ticket that has not finished (#9)**:
-   Take the PID shown by `heavy-queue status` and check the CPU usage and elapsed time of its child processes:
+2. **Inspect a running ticket that has not finished**:
+   The decider periodically observes the cumulative CPU time of each running ticket's child processes. When the CPU delta stays at or below `HEAVY_QUEUE_STALL_CPU_SECONDS` (default `0.5` s) for at least `HEAVY_QUEUE_STALL_SECONDS` (default `900` s), it marks the ticket as stalled in `heavy-queue status` with the inactive duration, logs one `stalled` line to `decider-events.log`, and optionally invokes `HEAVY_QUEUE_STALL_NOTIFY_CMD` once. The decider never automatically kills tickets, and clears the stalled state once CPU activity resumes.
+   Inspect the PID shown by `heavy-queue status` and send `SIGTERM` if you want to stop it:
    ```sh
    ps -o pid,ppid,stat,pcpu,etime,command -p <pid>
    ps -Ao pid,ppid,stat,pcpu,etime,command | awk -v p=<pid> '$2 == p'
    ```
-   If the ticket has been running for a long time while its child processes stay near 0% CPU, it may be stuck in a nested wait (#8) or stopped (`SIGSTOP`). Verify before sending `SIGTERM` to that PID. Automatic detection and reporting of stalled running tickets in `status` and `decider-events.log` is tracked in [#9](https://github.com/j5ik2o/heavy-queue/issues/9) (the decider will not automatically kill tickets).
 3. **Trace recent decisions**:
    ```sh
    tail -n 30 ~/.cache/heavy-queue/queue/decider-events.log
