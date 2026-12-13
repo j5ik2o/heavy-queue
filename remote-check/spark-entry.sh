@@ -66,9 +66,9 @@ docker image inspect "$image" >/dev/null 2>&1 || { say "image $image missing"; e
 
 slot=""
 for i in $(seq 1 "$slots"); do
-  exec {fd}>"$state/slot-$i.lock"
-  if lock_nb "$fd"; then slot=$i; break; fi
-  exec {fd}>&-
+  exec 8>"$state/slot-$i.lock"
+  if lock_nb 8; then slot=$i; break; fi
+  exec 8>&-
 done
 [ -n "$slot" ] || { say "all $slots slots busy"; exit 75; }
 name=$label-slot$slot
@@ -153,7 +153,7 @@ fi
 
 (
   # The watcher's sleep outlives a kill of this subshell; it must not keep the slot locked.
-  exec {fd}>&-
+  exec 8>&-
   while sleep 10; do
     a=$(avail_gib)
     [[ "$a" =~ ^[0-9]+$ ]] || continue
