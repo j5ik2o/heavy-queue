@@ -56,7 +56,15 @@ case "$os" in
     ;;
   Linux)
     service_file="$service_dir/heavy-queue-decider.service"
-    sed -e "s|@BIN@|$bin|g" -e "s|@HOME@|$HOME|g" "$root/systemd/heavy-queue-decider.service.in" > "$service_file.tmp"
+    shopt -u patsub_replacement 2>/dev/null || true
+    systemd_bin="$bin"
+    systemd_bin="${systemd_bin//\\/\\\\}"
+    systemd_bin="${systemd_bin//\"/\\\"}"
+    systemd_bin="${systemd_bin//%/%%}"
+    tpl="$(cat "$root/systemd/heavy-queue-decider.service.in")"
+    tpl="${tpl//@BIN@/$systemd_bin}"
+    tpl="${tpl//@HOME@/$HOME}"
+    printf '%s\n' "$tpl" > "$service_file.tmp"
     if [ ! -s "$service_file.tmp" ] || grep -q '@[A-Z_]*@' "$service_file.tmp"; then
       rm -f "$service_file.tmp"
       echo "error: generated systemd unit is invalid: $service_file" >&2
@@ -64,8 +72,8 @@ case "$os" in
     fi
     mv -f "$service_file.tmp" "$service_file"
     if $start_service; then
+      systemctl --user enable "$service_file"
       systemctl --user daemon-reload
-      systemctl --user enable heavy-queue-decider.service
       systemctl --user restart heavy-queue-decider.service
     fi
     ;;

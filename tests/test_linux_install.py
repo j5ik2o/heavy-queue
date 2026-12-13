@@ -91,12 +91,21 @@ class LinuxInstallRollbackTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_installed("v1")
         text = self.unit.read_text(encoding="utf-8")
-        self.assertIn(f"ExecStart={self.bin.resolve()}/heavy-queue-decider run", text)
+        self.assertIn(f'ExecStart="{self.bin.resolve()}/heavy-queue-decider" run', text)
         self.assertIn("Restart=always", text)
         self.assertIn("WantedBy=default.target", text)
         self.assertNotIn("@BIN@", text)
         self.assertNotIn("@HOME@", text)
         self.assertEqual(self.systemctl_calls(), [])
+
+    def test_install_quotes_and_escapes_spaces_and_percent_in_bin_path(self) -> None:
+        tricky_bin = self.workspace / "my bin %100"
+        self.build("v1")
+        result = self.script("install.sh", "--no-service", HEAVY_QUEUE_BIN=str(tricky_bin))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = self.unit.read_text(encoding="utf-8")
+        expected_bin = str(tricky_bin.resolve()).replace("%", "%%")
+        self.assertIn(f'ExecStart="{expected_bin}/heavy-queue-decider" run', text)
 
     def test_install_enables_and_restarts_systemd_user_service(self) -> None:
         self.build("v1")
@@ -106,8 +115,26 @@ class LinuxInstallRollbackTest(unittest.TestCase):
         self.assertEqual(
             self.systemctl_calls(),
             [
+                f"--user enable {self.unit.resolve()}",
                 "--user daemon-reload",
-                "--user enable heavy-queue-decider.service",
+                "--user restart heavy-queue-decider.service",
+            ],
+        )
+
+    def test_rollback_with_custom_systemd_dir_links_unit_before_restart(self) -> None:
+        custom = self.workspace / "custom-units"
+        custom_unit = custom / "heavy-queue-decider.service"
+        self.build("v1")
+        self.assertEqual(self.script("install.sh", "--no-service", HEAVY_QUEUE_SYSTEMD_DIR=str(custom)).returncode, 0)
+        self.build("v2")
+        self.assertEqual(self.script("install.sh", "--no-service", HEAVY_QUEUE_SYSTEMD_DIR=str(custom)).returncode, 0)
+        result = self.script("rollback.sh", HEAVY_QUEUE_SYSTEMD_DIR=str(custom))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.systemctl_calls(),
+            [
+                f"--user enable {custom_unit}",
+                "--user daemon-reload",
                 "--user restart heavy-queue-decider.service",
             ],
         )

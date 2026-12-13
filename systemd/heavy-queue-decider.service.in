@@ -4,7 +4,7 @@ After=default.target
 
 [Service]
 Type=simple
-ExecStart=@BIN@/heavy-queue-decider run
+ExecStart="@BIN@/heavy-queue-decider" run
 Restart=always
 RestartSec=5
 StandardOutput=journal

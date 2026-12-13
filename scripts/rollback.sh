@@ -21,7 +21,8 @@ case "$os" in
     service_file="$service_dir/local.heavy-queue.decider.plist"
     ;;
   Linux)
-    service_dir="${HEAVY_QUEUE_SYSTEMD_DIR:-${HEAVY_QUEUE_AGENTS:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}}"
+    default_systemd_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    service_dir="${HEAVY_QUEUE_SYSTEMD_DIR:-${HEAVY_QUEUE_AGENTS:-$default_systemd_dir}}"
     service_file="$service_dir/heavy-queue-decider.service"
     ;;
   *)
@@ -54,6 +55,9 @@ if $reload_service; then
       launchctl bootstrap "gui/$(id -u)" "$service_file"
       ;;
     Linux)
+      if [ "$service_dir" != "$default_systemd_dir" ]; then
+        systemctl --user enable "$service_file"
+      fi
       systemctl --user daemon-reload
       systemctl --user restart heavy-queue-decider.service
       ;;

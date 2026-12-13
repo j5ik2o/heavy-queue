@@ -25,8 +25,8 @@ bash scripts/install.sh
 It then runs:
 
 ```bash
+systemctl --user enable "${XDG_CONFIG_HOME:-~/.config}/systemd/user/heavy-queue-decider.service"
 systemctl --user daemon-reload
-systemctl --user enable heavy-queue-decider.service
 systemctl --user restart heavy-queue-decider.service
 ```
 
