@@ -126,12 +126,14 @@ image = "rust-armv5te"
 - Rust ターゲット `armv5te-unknown-linux-gnueabi`
 - 環境変数 `CARGO_TARGET_ARMV5TE_UNKNOWN_LINUX_GNUEABI_LINKER=arm-linux-gnueabi-gcc`・`CARGO_TARGET_ARMV5TE_UNKNOWN_LINUX_GNUEABI_RUNNER=qemu-arm`・`QEMU_LD_PREFIX=/usr/arm-linux-gnueabi`
 
-その他のターゲットや追加パッケージを既定の `rust` イメージへ組み込みたい場合は、`image.sh build` および `image-ref.sh` 実行時にビルド引数用環境変数を指定できます（タグのハッシュにも自動で反映されます）。
+その他のターゲットや追加パッケージを既定の `rust` イメージへ一時的に組み込みたい場合は、`image.sh build`・`heavy-queue-remote-check`（または `HQRC_IMAGE` への解決）・`image.sh clean` で同じビルド引数用環境変数を指定します（タグのハッシュに自動で反映され、`image.sh clean` は既定の `rust` タグと指定中のカスタムタグの両方を保持します）。恒久的に使う構成は `rust-armv5te` のように `remote-check/images/<名前>/Dockerfile` として定義してください。
 
 ```sh
-HQRC_EXTRA_APT_PACKAGES="gcc-arm-linux-gnueabi libc6-dev-armel-cross qemu-user" \
-HQRC_RUST_TARGETS="armv5te-unknown-linux-gnueabi" \
-  ~/.local/lib/heavy-queue-remote-check/image.sh build
+export HQRC_EXTRA_APT_PACKAGES="gcc-arm-linux-gnueabi libc6-dev-armel-cross qemu-user"
+export HQRC_RUST_TARGETS="armv5te-unknown-linux-gnueabi"
+~/.local/lib/heavy-queue-remote-check/image.sh build
+# 実行時も同じ環境変数（または HQRC_IMAGE="$(~/.local/lib/heavy-queue-remote-check/image-ref.sh rust)"）を指定する
+heavy-queue-remote-check
 ```
 
 ### 枠の配分と `~/.config/heavy-queue-remote-check/repos`

@@ -93,6 +93,7 @@ cat > "$tmp/bin/docker" <<'EOF'
 #!/bin/bash
 echo "docker $*" >> "$FAKE_LOG"
 case "$1 $2" in
+  "images --filter") printf '%s\n' $FAKE_IMAGES ;;
   "buildx build") for a in "$@"; do ctx=$a; done; echo "context $(cd "$ctx" && ls | tr '\n' ' ')" >> "$FAKE_LOG" ;;
 esac
 exit 0
@@ -114,7 +115,26 @@ else
   fail "image.sh build with custom args failed" "rc=$rc"$'\n'"$log"
 fi
 
-# 5. image.sh rejects shell metacharacters in HQRC_EXTRA_APT_PACKAGES / HQRC_RUST_TARGETS.
+# 5. image.sh clean with custom build args keeps both the custom and default rust tags.
+: > "$tmp/log"
+PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/log" HQRC_CONFIG_DIR="$tmp/config" \
+  FAKE_IMAGES="$default_rust $custom_rust $expected_armv5te heavy-queue-remote-check:stale" \
+  HQRC_EXTRA_APT_PACKAGES="gcc-arm-linux-gnueabi qemu-user" \
+  HQRC_RUST_TARGETS="armv5te-unknown-linux-gnueabi" \
+  bash "$here/image.sh" clean host1 > "$tmp/out" 2>&1
+rc=$?
+log="$(cat "$tmp/log" "$tmp/out")"
+if [ "$rc" -eq 0 ] \
+  && [[ "$log" == *"docker rmi heavy-queue-remote-check:stale"* ]] \
+  && [[ "$log" != *"docker rmi $default_rust"* ]] \
+  && [[ "$log" != *"docker rmi $custom_rust"* ]] \
+  && [[ "$log" != *"docker rmi $expected_armv5te"* ]]; then
+  pass "image.sh clean with custom build args keeps both default and custom rust tags"
+else
+  fail "image.sh clean with custom build args failed" "rc=$rc"$'\n'"$log"
+fi
+
+# 6. image.sh rejects shell metacharacters in HQRC_EXTRA_APT_PACKAGES / HQRC_RUST_TARGETS.
 if PATH="$tmp/bin:$PATH" HQRC_CONFIG_DIR="$tmp/config" \
   HQRC_EXTRA_APT_PACKAGES='qemu-user;rm -rf /' \
   bash "$here/image.sh" build host1 >/dev/null 2>&1; then
