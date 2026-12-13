@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """heavy-queue: run a heavy command only when the machine-wide queue gives it a slot.
 
 Usage:
@@ -43,7 +43,7 @@ FIRST_REPORT_SECONDS = 1.0
 # An on-demand decider ends after this long with no ticket; the LaunchAgent's never does.
 IDLE_EXIT_SECONDS = 600
 PRIORITY_REASON = re.compile(r"[^\s:]+:#[0-9]+")
-# One ticket of a kind runs at a time, beside the others (元帥 msg_cb335872c5c3): Lean's builds open
+# One ticket of a kind runs at a time, beside the others: Lean's builds open
 # over ten thousand files each, and one Apalache takes seven cores.
 KINDS = ("lean", "apalache")
 USAGE = "重い処理をマシン全体の順番待ち（上限は ~/.config/heavy-queue/slots、既定3本、--exclusive は単独、--kind は同じ種類を同時1本、--priority は理由つきで先頭へ）に並べて実行する"
@@ -82,7 +82,7 @@ def machine_slots(env: Mapping[str, str]) -> int:
 
 def queue_dir(env: Mapping[str, str]) -> Path:
     explicit = first_set(env, QUEUE_DIR_ENV)
-    return Path(explicit) if explicit else Path(env.get("HOME", "~")).expanduser() / ".cache/fraktor-rs/check-pr-queue"
+    return Path(explicit) if explicit else Path(env.get("HOME", "~")).expanduser() / ".cache/heavy-queue/queue"
 
 
 def repository(worktree: str) -> str:

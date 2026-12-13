@@ -42,8 +42,15 @@ pub fn tickets(records: &[Record]) -> Vec<decide::Ticket> {
             repo: record.repo.as_deref().map(|name| number(&mut names, name)),
             kind: record.kind.as_deref().map(|name| number(&mut kinds, name)),
             // A limit of zero keeps the ticket out of the candidates and changes nothing else.
-            requested: if record.skipped && record.repo.is_some() { Some(0) } else { record.requested.map(slots) },
-            priority: record.priority.as_deref().is_some_and(|reason| !reason.is_empty()),
+            requested: if record.skipped && record.repo.is_some() {
+                Some(0)
+            } else {
+                record.requested.map(slots)
+            },
+            priority: record
+                .priority
+                .as_deref()
+                .is_some_and(|reason| !reason.is_empty()),
             ages: record.ages,
             enqueued: ticks(record.enqueued),
         })
@@ -58,10 +65,17 @@ fn number<'a>(known: &mut Vec<&'a str>, name: &'a str) -> usize {
 }
 
 /// `may_start` for every ticket of the queue; `last_priority` is the class of the last start.
-pub fn decide_all(records: &[Record], machine: i64, now: Option<f64>, last_priority: bool) -> Vec<bool> {
+pub fn decide_all(
+    records: &[Record],
+    machine: i64,
+    now: Option<f64>,
+    last_priority: bool,
+) -> Vec<bool> {
     let tickets = tickets(records);
     let now = now.map(ticks);
-    (0..tickets.len()).map(|index| decide::may_start(&tickets, index, slots(machine), now, last_priority)).collect()
+    (0..tickets.len())
+        .map(|index| decide::may_start(&tickets, index, slots(machine), now, last_priority))
+        .collect()
 }
 
 /// One case per line: `machine now last_priority count` and then nine fields per ticket, `exclusive started
@@ -91,7 +105,11 @@ pub fn parse_case(line: &str) -> Result<(Vec<Record>, i64, Option<f64>, bool), S
 }
 
 fn optional<T>(raw: &str, parse: fn(&str) -> Result<T, String>) -> Result<Option<T>, String> {
-    if raw == "-" { Ok(None) } else { parse(raw).map(Some) }
+    if raw == "-" {
+        Ok(None)
+    } else {
+        parse(raw).map(Some)
+    }
 }
 
 fn int(raw: &str) -> Result<i64, String> {
@@ -111,10 +129,15 @@ fn flag(raw: &str) -> Result<bool, String> {
 }
 
 fn text(raw: &str) -> Result<String, String> {
-    let hex = raw.strip_prefix('x').ok_or_else(|| format!("not a string: {raw}"))?;
+    let hex = raw
+        .strip_prefix('x')
+        .ok_or_else(|| format!("not a string: {raw}"))?;
     let bytes = (0..hex.len())
         .step_by(2)
-        .map(|at| hex.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()))
+        .map(|at| {
+            hex.get(at..at + 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+        })
         .collect::<Option<Vec<u8>>>()
         .ok_or_else(|| format!("bad hex: {raw}"))?;
     String::from_utf8(bytes).map_err(|e| e.to_string())
@@ -134,7 +157,8 @@ mod tests {
 
     #[test]
     fn a_case_line_reads_back() {
-        let (records, machine, now, last) = parse_case("3 - 1 1 0 1 x6f2f61 x6c65616e -2 x 1 1796559621.5 0").unwrap();
+        let (records, machine, now, last) =
+            parse_case("3 - 1 1 0 1 x6f2f61 x6c65616e -2 x 1 1796559621.5 0").unwrap();
         assert_eq!((machine, now, last), (3, None, true));
         assert_eq!(records[0].repo.as_deref(), Some("o/a"));
         assert_eq!(records[0].kind.as_deref(), Some("lean"));

@@ -1,13 +1,16 @@
 #!/bin/bash
 # heavy-queue-remote-check: run a repository's check for the HEAD of a worktree in
-# a throwaway container on a Spark host, and fall back to the Mac's heavy-queue
+# a throwaway container on a remote Docker host, and fall back to the local heavy-queue
 # when that is not possible.
 #
-# The check is fraktor-rs's scripts/check_pr.sh in fraktor-rs's image, unless the
-# HEAD has .heavy-queue/remote-check.toml:
-#   command = "<shell command run in the top directory, with the args as $@>"
-#   image = "<fraktor-rs, or a name under images/ here>"
-# Then that command runs on Spark (runner.sh) and on the Mac fallback alike, as
+# Configuration for the check comes from (in precedence order):
+#   1. Environment variables: HQRC_COMMAND with HQRC_IMAGE_NAME (or HQRC_DEFAULT_IMAGE / HQRC_IMAGE)
+#   2. .heavy-queue/remote-check.toml at HEAD:
+#        command = "<shell command run in the top directory, with the args as $@>"
+#        image = "<rust, or a name under images/ here>"
+#   3. Environment fallback: HQRC_DEFAULT_IMAGE (and optional HQRC_DEFAULT_COMMAND)
+# When configured via command, it runs on the remote host (runner.sh) and on the local
+# fallback alike, as:
 #   HQRC_LOCAL=1 bash -c "<command>" heavy-queue-remote-check [args...]
 # and this tool refuses to start while HQRC_LOCAL=1 is set, so the command cannot
 # call it again.
@@ -16,24 +19,24 @@
 #   heavy-queue-remote-check [--repo DIR] [--priority <kind>:#<issue>] [args of the check...]
 #   heavy-queue-remote-check status
 #
-# The Mac side waits in its own heavy-queue list (HEAVY_QUEUE_DIR below, limit =
-# the sum of the hosts' slots), so a remote run never holds a slot of the Mac's
-# list. Only committed history is sent: the commits of HEAD that origin/main does
+# The local side waits in its own heavy-queue list (HQRC_QUEUE_DIR below, limit =
+# the sum of the hosts' slots), so a remote run never holds a slot of the local
+# queue. Only committed history is sent: the commits of HEAD that origin/main does
 # not have, as a git bundle over ssh stdin. Nothing else (no folders, keys, tokens
 # or the Docker socket) reaches the container.
 #
-# Falls back to the Mac (heavy-queue run -- check_pr.sh with FRAKTOR_CHECK_PR_LOCAL=1,
-# or the configured command) and logs why, when: the worktree has uncommitted or
-# untracked files, no host answers ssh, every host is busy past HQRC_BUSY_WAIT_MAX_S,
-# low on memory, missing the image or without its inference container, or the run ended
-# without the result line (ssh cut, memory floor, setup failure, OOM kill). When every
-# host returns only rc=75 (all slots busy), it waits with jittered backoff up to
-# HQRC_BUSY_WAIT_MAX_S (default 300s) before falling back. Before running on the Mac,
-# local fallback is refused (exit 75) if HQRC_NO_LOCAL_FALLBACK=1, if
-# FRAKTOR_LOCAL_RUST_PAUSE_FILE has active=true, or if free disk space is below
-# HQRC_LOCAL_MIN_FREE_GIB (default 150 GiB). A result line from the check is final:
-# a failing check is never rerun on the Mac. A dispatch step that cannot hand its reason
-# back exits 70, as it ran nothing.
+# Falls back locally (via heavy-queue run) and logs why, when: the worktree has
+# uncommitted or untracked files, no host answers ssh, every host is busy past
+# HQRC_BUSY_WAIT_MAX_S, low on memory, missing the image or without its configured
+# inference container, or the run ended without the result line (ssh cut, memory
+# floor, setup failure, OOM kill). When every host returns only rc=75 (all slots
+# busy), it waits with jittered backoff up to HQRC_BUSY_WAIT_MAX_S (default 300s)
+# before falling back. Before running locally, local fallback is refused (exit 75)
+# if HQRC_NO_LOCAL_FALLBACK=1, if HQRC_LOCAL_PAUSE_FILE (or legacy
+# FRAKTOR_LOCAL_RUST_PAUSE_FILE) is set and has active=true, or if free disk space
+# is below HQRC_LOCAL_MIN_FREE_GIB (default 150 GiB). A result line from the check
+# is final: a failing check is never rerun locally. A dispatch step that cannot hand
+# its reason back exits 70, as it ran nothing.
 #
 # Config: ~/.config/heavy-queue-remote-check/hosts, one host per line:
 #   <ssh host> <slots> <volume yes|no> [key=value ...] [# comment]
@@ -44,19 +47,22 @@
 #   quint_heap_mib=<n>  Apalache's -Xmx there; needs quint_memory, and must leave 1 GiB of it
 #                       (default: quint_memory less 1 GiB)
 #   lean_memory=<GiB>   --memory of a Lean run (heavy-queue-lean-verify's HQRC_MEMORY_GIB)
-#   mode=spark|dedicated  spark (default) needs the inference container running on the host;
-#                       dedicated is a host that has none, and keeps the free memory floor
+#   mode=shared|dedicated|spark
+#                       shared/spark (default) checks HQRC_INFERENCE / inference= when set;
+#                       dedicated skips inference container checks while keeping the free memory floor
+#   inference=<name>    container name that must be running on this host (skipped under mode=dedicated)
 # A hosts file with an option that is not understood refuses every run (exit 2), before any list.
 # and ~/.config/heavy-queue-remote-check/repos, one repository per line:
-#   <owner/repo> <most of its runs at once on Spark>
+#   <owner/repo> <max concurrent runs on remote hosts>
 # A listed repository first waits in a list of its own with that limit, then in the
 # shared list, whose decider starts the repository with the fewest running first.
 # HQRC_COMMAND and HQRC_IMAGE_NAME stand in for the HEAD's setting, HQRC_DIRTY_PATHSPEC limits
-# the uncommitted files that send a run to the Mac to those it matches, and HQRC_KIND puts
-# the Mac fallback in `heavy-queue run --kind <kind>` (heavy-queue-quint-verify and
-# heavy-queue-lean-verify set all three; a priority is not passed with a kind, as heavy-queue refuses the two together).
+# the uncommitted files that send a run to local fallback to those it matches, and HQRC_KIND
+# puts the local fallback in `heavy-queue run --kind <kind>` (heavy-queue-quint-verify and
+# heavy-queue-lean-verify set all three; a priority is not passed with a kind, as heavy-queue
+# refuses the two together).
 # Log of decisions: ~/.local/state/heavy-queue-remote-check/events.log
-# Output of each run: ~/.cache/fraktor-rs/check-pr-logs/<time>-<worktree>-remote-<pid>.log
+# Output of each run: ~/.cache/heavy-queue/remote-check-logs/<time>-<worktree>-remote-<pid>.log
 set -uo pipefail
 unset CDPATH
 
@@ -66,12 +72,10 @@ self_dir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
 config_dir="${HQRC_CONFIG_DIR:-$HOME/.config/heavy-queue-remote-check}"
 state_dir="${HQRC_STATE_DIR:-$HOME/.local/state/heavy-queue-remote-check}"
 queue_dir="${HQRC_QUEUE_DIR:-$HOME/.cache/heavy-queue-remote-check/queue}"
-log_dir="${FRAKTOR_CHECK_PR_LOG_DIR:-$HOME/.cache/fraktor-rs/check-pr-logs}"
+log_dir="${HQRC_LOG_DIR:-${FRAKTOR_CHECK_PR_LOG_DIR:-$HOME/.cache/heavy-queue/remote-check-logs}}"
 mem_gib="${HQRC_MEMORY_GIB:-6}"
 floor_gib="${HQRC_FLOOR_GIB:-6}"
-# Measured on spark1 (item 2298): cpus 4 / jobs 2 took 653 s, 8 / 4 took 411 s, 12 / 8 took 334 s.
-# 8 / 4 lets two containers share a 20-core host. FRAKTOR_JOBS is the Mac's
-# setting and is not used here.
+# Default 8 CPUs / 4 build jobs lets multiple containers share a multi-core build host.
 cpus="${HQRC_CPUS:-8}"
 jobs="${HQRC_JOBS:-4}"
 limit_s="${HQRC_TIMEOUT_S:-3600}"
@@ -80,7 +84,7 @@ busy_backoff_min_s="${HQRC_BUSY_BACKOFF_MIN_S:-5}"
 busy_backoff_max_s="${HQRC_BUSY_BACKOFF_MAX_S:-30}"
 busy_jitter_s="${HQRC_BUSY_JITTER_S:-5}"
 local_min_free_gib="${HQRC_LOCAL_MIN_FREE_GIB:-150}"
-pause_file="${FRAKTOR_LOCAL_RUST_PAUSE_FILE-$HOME/.orca/bots/fraktor-ng-rs/state/rust-build-pause.json}"
+pause_file="${HQRC_LOCAL_PAUSE_FILE-${FRAKTOR_LOCAL_RUST_PAUSE_FILE-}}"
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 mkdir -p "$state_dir" "$queue_dir" "$log_dir"
 
@@ -169,9 +173,9 @@ profile="${HQRC_PROFILE:-check}"
 quint_heap_mib=""
 [ "$profile" = quint ] && quint_heap_mib="${HQRC_QUINT_HEAP_MIB:-}"
 
-# Prints "<host> <slots> <volume> <memory GiB> <cpus> <quint heap MiB or -> <mode>" for each host
-# with slots (slots 0 or not a number: not used, as before options). Every line's options are
-# checked, used or not; one that is not understood prints "line <n>: <why>" and fails.
+# Prints "<host> <slots> <volume> <memory GiB> <cpus> <quint heap MiB or -> <mode> <inference or ->"
+# for each host with slots (slots 0 or not a number: not used, as before options). Every line's
+# options are checked, used or not; one that is not understood prints "line <n>: <why>" and fails.
 hosts() {
   [ -e "$config_dir/hosts" ] || return 0
   awk -v profile="$profile" -v def_mem="$mem_gib" -v def_cpus="$cpus" -v def_heap="${quint_heap_mib:--}" '
@@ -191,8 +195,10 @@ hosts() {
         if (k == "cpus" || k == "memory" || k == "quint_memory" || k == "quint_heap_mib" || k == "lean_memory") {
           if (!whole(v)) bad(k "=" v " is not a whole number of 1 or more")
         } else if (k == "mode") {
-          if (v != "spark" && v != "dedicated") bad("mode=" v " is not spark or dedicated")
-        } else bad("unknown option " k " (cpus, memory, quint_memory, quint_heap_mib, lean_memory, mode)")
+          if (v != "shared" && v != "spark" && v != "dedicated") bad("mode=" v " is not shared, spark or dedicated")
+        } else if (k == "inference") {
+          if (v !~ /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/) bad("inference=" v " is not a valid container name")
+        } else bad("unknown option " k " (cpus, memory, quint_memory, quint_heap_mib, lean_memory, mode, inference)")
         opt[k] = v
       }
       if ("quint_heap_mib" in opt && !("quint_memory" in opt)) bad("quint_heap_mib needs quint_memory on the same line")
@@ -213,14 +219,16 @@ hosts() {
         mem = ("memory" in opt) ? opt["memory"] : def_mem
         heap = "-"
       }
-      print $1, $2, (volume == "" ? "no" : volume), mem, (("cpus" in opt) ? opt["cpus"] : def_cpus), heap, (("mode" in opt) ? opt["mode"] : "spark")
+      mode = ("mode" in opt) ? opt["mode"] : "shared"
+      inf = ("inference" in opt) ? opt["inference"] : "-"
+      print $1, $2, (volume == "" ? "no" : volume), mem, (("cpus" in opt) ? opt["cpus"] : def_cpus), heap, mode, inf
     }' "$config_dir/hosts"
 }
 
-# A host's free memory in GiB. Docker Desktop on macOS (Mac Studio) has no /proc/meminfo: its
+# A host's free memory in GiB. Docker Desktop on macOS has no /proc/meminfo on the host: its
 # containers share the VM's memory, which a container of the run's image reads. Such a host
-# without that image (quint and lean on Mac Studio) prints no-image: it is not a host for this
-# run, and counts neither as busy nor as refusing, so it does not cancel the wait for busy hosts.
+# without that image prints no-image: it is not a host for this run, and counts neither as busy
+# nor as refusing, so it does not cancel the wait for busy hosts.
 mem_probe() { # <image>
   local awk_gib="awk '/^MemAvailable/{printf \"%d\", \$2/1048576}'"
   printf '%s' "$awk_gib /proc/meminfo 2>/dev/null || if docker image inspect $1 >/dev/null 2>&1; then docker run --rm --pull never --network none --entrypoint cat $1 /proc/meminfo 2>/dev/null | $awk_gib; else echo no-image; fi"
@@ -234,9 +242,10 @@ if [ "${1:-}" = status ]; then
     HEAVY_QUEUE_DIR="${gate%/}" HEAVY_QUEUE_CONFIG="${gate%/}.slots" heavy-queue status
   done
   table="$(hosts)" || { echo "$config_dir/hosts: $table (every run is refused until it is fixed)"; table=""; }
+  probe_img="${HQRC_IMAGE:-$("$self_dir/image-ref.sh" "${HQRC_DEFAULT_IMAGE:-rust}" 2>/dev/null || true)}"
   while read -r h _; do
     [ -n "$h" ] || continue
-    a="$(ssh -n "${ssh_opts[@]}" "$h" "$(mem_probe "$("$self_dir/image-ref.sh" fraktor-rs)")" 2>/dev/null)"
+    a="$(ssh -n "${ssh_opts[@]}" "$h" "$(mem_probe "${probe_img:-rust}")" 2>/dev/null)"
     ssh -n "${ssh_opts[@]}" "$h" "printf '$h MemAvailable %sGiB, ' '${a:-?}'; docker ps --filter label=heavy-queue-remote-check --format '{{.Names}} {{.RunningFor}}' | tr '\n' ' '; echo" 2>/dev/null || echo "$h: ssh failed"
   done <<< "$table"
   exit 0
@@ -277,15 +286,15 @@ if [ "${HQRC_LOCAL:-}" = 1 ]; then
 fi
 
 # The repository's setting, from the HEAD that is sent. A setting that is there but
-# not understood stops here: it never falls through to fraktor-rs's check_pr.sh.
+# not understood stops here.
 setting=.heavy-queue/remote-check.toml
-command="" image_name=fraktor-rs
+command="" image_name=""
 refuse() {
   event "refused repo=$repo reason=$setting at HEAD: $1"
   exit 2
 }
 if git cat-file -e "HEAD:$setting" 2>/dev/null; then
-  image_name="" seen=" "
+  seen=" "
   blank='^[[:space:]]*(#.*)?$'
   double='^[[:space:]]*([a-z_]+)[[:space:]]*=[[:space:]]*"([^"\\]*)"[[:space:]]*(#.*)?$'
   single="^[[:space:]]*([a-z_]+)[[:space:]]*=[[:space:]]*'([^']*)'[[:space:]]*(#.*)?\$"
@@ -305,14 +314,27 @@ if git cat-file -e "HEAD:$setting" 2>/dev/null; then
   [ -n "$image_name" ] || refuse "image is missing or empty"
 fi
 if [ -n "${HQRC_COMMAND:-}" ]; then
-  command=$HQRC_COMMAND image_name=${HQRC_IMAGE_NAME:?HQRC_COMMAND needs HQRC_IMAGE_NAME}
+  command=$HQRC_COMMAND
+  image_name="${HQRC_IMAGE_NAME:-${HQRC_DEFAULT_IMAGE:-}}"
+  [ -n "$image_name" ] || [ -n "${HQRC_IMAGE:-}" ] || {
+    event "refused repo=$repo reason=HQRC_COMMAND needs HQRC_IMAGE_NAME, HQRC_DEFAULT_IMAGE or HQRC_IMAGE"
+    exit 2
+  }
+elif [ -z "$image_name" ]; then
+  if [ -n "${HQRC_DEFAULT_IMAGE:-}" ] || [ -n "${HQRC_IMAGE:-}" ]; then
+    image_name="${HQRC_DEFAULT_IMAGE:-}"
+    command="${HQRC_DEFAULT_COMMAND:-}"
+  else
+    event "refused repo=$repo reason=no check configured (add $setting or set HQRC_COMMAND+HQRC_IMAGE_NAME or HQRC_DEFAULT_IMAGE)"
+    exit 2
+  fi
 fi
-mac_queue=("${priority[@]+"${priority[@]}"}")
+local_queue=("${priority[@]+"${priority[@]}"}")
 if [ -n "${HQRC_KIND:-}" ]; then
   # A heavy-queue from before kind tickets has no --kind: its rule for these runs is --exclusive.
   # Read the whole help first: `grep -q` in a pipe can end before the writer and fail under pipefail.
   queue_help="$(heavy-queue run --help 2>/dev/null)"
-  if [[ "$queue_help" == *--kind* ]]; then mac_queue=(--kind "$HQRC_KIND"); else mac_queue=(--exclusive); fi
+  if [[ "$queue_help" == *--kind* ]]; then local_queue=(--kind "$HQRC_KIND"); else local_queue=(--exclusive); fi
 fi
 if [ -n "${HQRC_IMAGE:-}" ]; then
   image=$HQRC_IMAGE
@@ -327,7 +349,7 @@ case "$profile" in
 esac
 # The hosts file is read whole here, before any list, and again by the dispatch step, which runs
 # this script anew (the file can change while the run waits): an option that is not understood
-# refuses the run with exit 2; it never falls back to defaults or to the Mac.
+# refuses the run with exit 2; it never falls back to defaults or locally.
 refuse_hosts() { event "refused repo=$repo reason=$config_dir/hosts $1"; exit 2; }
 host_table="$(hosts)" || refuse_hosts "$host_table"
 
@@ -335,86 +357,90 @@ guard_local_fallback() { # <fallback_reason>
   local fallback_reason=$1
   if is_truthy "${HQRC_NO_LOCAL_FALLBACK:-}"; then
     event "refused-local repo=$repo reason=HQRC_NO_LOCAL_FALLBACK=${HQRC_NO_LOCAL_FALLBACK} fallback_reason=$fallback_reason"
-    echo "heavy-queue-remote-check: local fallback refused (HQRC_NO_LOCAL_FALLBACK=${HQRC_NO_LOCAL_FALLBACK}); spark reason: $fallback_reason" >&2
+    echo "heavy-queue-remote-check: local fallback refused (HQRC_NO_LOCAL_FALLBACK=${HQRC_NO_LOCAL_FALLBACK}); remote reason: $fallback_reason" >&2
     exit 75
   fi
   local pause_msg="" pause_rc=0
   pause_msg="$(pause_file_check "$pause_file")" || pause_rc=$?
   if [ "$pause_rc" -eq 1 ]; then
     event "refused-local repo=$repo reason=pause_file active ($pause_file) fallback_reason=$fallback_reason"
-    echo "heavy-queue-remote-check: local fallback refused: $pause_file has active=true ($pause_msg); spark reason: $fallback_reason" >&2
+    echo "heavy-queue-remote-check: local fallback refused: $pause_file has active=true ($pause_msg); remote reason: $fallback_reason" >&2
     exit 75
   elif [ "$pause_rc" -ne 0 ]; then
     event "refused-local repo=$repo reason=pause_file error ($pause_msg) fallback_reason=$fallback_reason"
-    echo "heavy-queue-remote-check: local fallback refused: $pause_msg; spark reason: $fallback_reason" >&2
+    echo "heavy-queue-remote-check: local fallback refused: $pause_msg; remote reason: $fallback_reason" >&2
     exit 75
   fi
   if [ "$local_min_free_gib" -gt 0 ]; then
     local free_gib
     if ! free_gib="$(local_free_gib "$local_disk_path")"; then
       event "refused-local repo=$repo reason=disk check failed on $local_disk_path fallback_reason=$fallback_reason"
-      echo "heavy-queue-remote-check: local fallback refused: could not determine free disk space on $local_disk_path; spark reason: $fallback_reason" >&2
+      echo "heavy-queue-remote-check: local fallback refused: could not determine free disk space on $local_disk_path; remote reason: $fallback_reason" >&2
       exit 75
     fi
     if [ "$free_gib" -lt "$local_min_free_gib" ]; then
       event "refused-local repo=$repo reason=free disk ${free_gib}GiB < ${local_min_free_gib}GiB on $local_disk_path fallback_reason=$fallback_reason"
-      echo "heavy-queue-remote-check: local fallback refused: free disk ${free_gib}GiB < ${local_min_free_gib}GiB on $local_disk_path; spark reason: $fallback_reason" >&2
+      echo "heavy-queue-remote-check: local fallback refused: free disk ${free_gib}GiB < ${local_min_free_gib}GiB on $local_disk_path; remote reason: $fallback_reason" >&2
       exit 75
     fi
   fi
 }
 
-# Dispatch step: hand the reason for the Mac back to the step that waits. A reason that
+# Dispatch step: hand the reason for local fallback back to the step that waits. A reason that
 # cannot be written is exit 70, never 0: that 0 would read as a check that passed.
 fail() {
   printf '%s\n' "$1" > "$HQRC_DISPATCH" && exit 0
-  event "refused repo=$repo reason=the reason for the Mac could not be handed back ($1)"
+  event "refused repo=$repo reason=the reason for local fallback could not be handed back ($1)"
   exit 70
 }
 
-run_on_mac() {
+run_locally() {
   # Inside the dispatch step we hold the remote ticket: hand the reason back instead.
   [ -z "${HQRC_DISPATCH:-}" ] || fail "$1"
   guard_local_fallback "$1"
   event "fallback repo=$repo reason=$1"
-  # The remote ticket is released by now; run as the Mac always has, in its list.
-  # FRAKTOR_CHECK_PR_QUEUED=1 keeps check_pr.sh (any version) from queueing again.
+  # The remote ticket is released by now; run locally in the machine's heavy-queue.
   unset HEAVY_QUEUE_DIR HEAVY_QUEUE_CONFIG HEAVY_QUEUE_SLOTS HQRC_DISPATCH
   if [ -n "$command" ]; then
-    exec heavy-queue run "${mac_queue[@]+"${mac_queue[@]}"}" -- env HQRC_LOCAL=1 \
+    exec heavy-queue run "${local_queue[@]+"${local_queue[@]}"}" -- env HQRC_LOCAL=1 \
       bash -c "$command" heavy-queue-remote-check "${args[@]+"${args[@]}"}"
   fi
-  exec heavy-queue run "${priority[@]+"${priority[@]}"}" -- env FRAKTOR_CHECK_PR_LOCAL=1 FRAKTOR_CHECK_PR_QUEUED=1 \
-    bash "$repo/scripts/check_pr.sh" "${args[@]+"${args[@]}"}"
+  if [ -f "$repo/scripts/check_pr.sh" ]; then
+    exec heavy-queue run "${priority[@]+"${priority[@]}"}" -- env HQRC_LOCAL=1 FRAKTOR_CHECK_PR_LOCAL=1 FRAKTOR_CHECK_PR_QUEUED=1 \
+      bash "$repo/scripts/check_pr.sh" "${args[@]+"${args[@]}"}"
+  fi
+  event "refused-local repo=$repo reason=no command configured and scripts/check_pr.sh not found"
+  exit 2
 }
 
-[ "${FRAKTOR_CHECK_PR_LOCAL:-}" = 1 ] && run_on_mac "FRAKTOR_CHECK_PR_LOCAL=1"
-# Before the remote list: with no host to run on, waiting there only delays the Mac.
-[ -n "$host_table" ] || run_on_mac "no usable host in $config_dir/hosts (missing, empty, commented out or slots 0)"
-# HQRC_DIRTY_PATHSPEC narrows which uncommitted files send the run to the Mac (heavy-queue-quint-verify: *.qnt).
-[ -z "$(git status --porcelain --untracked-files=normal -- "${HQRC_DIRTY_PATHSPEC:-.}")" ] || run_on_mac "uncommitted or untracked files (only commits are sent)"
+is_truthy "${HQRC_LOCAL_ONLY:-}" && run_locally "HQRC_LOCAL_ONLY=${HQRC_LOCAL_ONLY}"
+[ "${FRAKTOR_CHECK_PR_LOCAL:-}" = 1 ] && run_locally "FRAKTOR_CHECK_PR_LOCAL=1"
+# Before the remote list: with no host to run on, waiting there only delays local execution.
+[ -n "$host_table" ] || run_locally "no usable host in $config_dir/hosts (missing, empty, commented out or slots 0)"
+# HQRC_DIRTY_PATHSPEC narrows which uncommitted files send the run to local fallback (heavy-queue-quint-verify: *.qnt).
+[ -z "$(git status --porcelain --untracked-files=normal -- "${HQRC_DIRTY_PATHSPEC:-.}")" ] || run_locally "uncommitted or untracked files (only commits are sent)"
 origin_url="$(git remote get-url origin)"
 # An ssh host other than github.com may be a Host alias of ~/.ssh/config: ask ssh what it resolves to.
 ssh_host="$(origin_ssh_host "$origin_url")" resolved=""
 if [ -n "$ssh_host" ] && [ "$(lower "$ssh_host")" != github.com ]; then
   resolved="$(ssh -G -- "$ssh_host" 2>/dev/null | awk '$1 == "hostname" { print $2; exit }')"
-  [ -n "$resolved" ] || run_on_mac "origin $origin_url: ssh -G $ssh_host gave no hostname"
+  [ -n "$resolved" ] || run_locally "origin $origin_url: ssh -G $ssh_host gave no hostname"
 fi
 github="$(github_path "$origin_url" "$resolved")" \
-  || run_on_mac "origin $origin_url is not a GitHub repository${resolved:+ (ssh resolves $ssh_host to $resolved)}"
+  || run_locally "origin $origin_url is not a GitHub repository${resolved:+ (ssh resolves $ssh_host to $resolved)}"
 clone_url="https://github.com/$github"
 repo_name="$(repo_name_of "$github")"
 repo_key="$(printf '%s' "$repo_name" | tr / .)"
-[[ "$repo_name" =~ ^[a-z0-9][a-z0-9_.-]*/[a-z0-9_.-]+$ ]] || run_on_mac "origin $origin_url is not <owner>/<repo>"
-base="$(git rev-parse origin/main)" || run_on_mac "no origin/main"
+[[ "$repo_name" =~ ^[a-z0-9][a-z0-9_.-]*/[a-z0-9_.-]+$ ]] || run_locally "origin $origin_url is not <owner>/<repo>"
+base="$(git rev-parse origin/main)" || run_locally "no origin/main"
 head="$(git rev-parse HEAD)"
-git merge-base --is-ancestor "$base" "$head" 2>/dev/null || base="$(git merge-base origin/main HEAD)" || run_on_mac "HEAD shares no history with origin/main"
+git merge-base --is-ancestor "$base" "$head" 2>/dev/null || base="$(git merge-base origin/main HEAD)" || run_locally "HEAD shares no history with origin/main"
 
 if [ -z "${HQRC_DISPATCH:-}" ]; then
   # Wait in the remote list, then come back here to dispatch while holding it.
   printf '%s\n' "$(printf '%s\n' "$host_table" | awk '{s+=$2} END{print s+0}')" > "$config_dir/slots"
   result="$(mktemp "$state_dir/result.XXXXXX")"
-  wait_spark=(env -u HEAVY_QUEUE_HELD HEAVY_QUEUE_DIR="$queue_dir" HEAVY_QUEUE_CONFIG="$config_dir/slots" \
+  wait_remote=(env -u HEAVY_QUEUE_HELD HEAVY_QUEUE_DIR="$queue_dir" HEAVY_QUEUE_CONFIG="$config_dir/slots" \
     HQRC_DISPATCH="$result" heavy-queue run "${priority[@]+"${priority[@]}"}" -- \
     "$self_dir/heavy-queue-remote-check" --repo "$repo" "${args[@]+"${args[@]}"}")
   # A repository with a limit holds a ticket of its own list while it waits in the shared one.
@@ -427,14 +453,14 @@ if [ -z "${HQRC_DISPATCH:-}" ]; then
     fi
     gate="$(dirname "$queue_dir")/repo-$repo_key"
     mkdir -p "$gate" && printf '%s\n' "$cap" > "$gate.slots"
-    wait_spark=(env -u HEAVY_QUEUE_HELD HEAVY_QUEUE_DIR="$gate" HEAVY_QUEUE_CONFIG="$gate.slots" \
-      heavy-queue run "${priority[@]+"${priority[@]}"}" -- "${wait_spark[@]}")
+    wait_remote=(env -u HEAVY_QUEUE_HELD HEAVY_QUEUE_DIR="$gate" HEAVY_QUEUE_CONFIG="$gate.slots" \
+      heavy-queue run "${priority[@]+"${priority[@]}"}" -- "${wait_remote[@]}")
   fi
-  "${wait_spark[@]}"
+  "${wait_remote[@]}"
   rc=$?
   reason="$(cat "$result" 2>/dev/null)"; rm -f "$result"
   if [ -n "$reason" ]; then
-    run_on_mac "$reason"
+    run_locally "$reason"
   fi
   exit "$rc"
 fi
@@ -463,13 +489,13 @@ while :; do
   reasons=()
   busy_count=0
   non_busy_count=0
-  while read -r h slots volume mem hcpus heap mode; do
+  while read -r h slots volume mem hcpus heap mode inf; do
     [ -n "$h" ] || continue
     a="$(ssh -n "${ssh_opts[@]}" "$h" "$(mem_probe "$image")" 2>/dev/null)"
     if [ "$a" = no-image ]; then reasons+=("$h:no-image"); continue; fi
     if [ -z "$a" ]; then reasons+=("$h:ssh"); non_busy_count=$((non_busy_count + 1)); continue; fi
     if [ "$a" -lt $((mem + floor_gib)) ]; then reasons+=("$h:mem=${a}GiB"); non_busy_count=$((non_busy_count + 1)); continue; fi
-    candidates+=("$a $h $slots $volume $mem $hcpus $heap $mode")
+    candidates+=("$a $h $slots $volume $mem $hcpus $heap $mode $inf")
   done <<< "$host_table"
   [ "${#candidates[@]}" -gt 0 ] || fail "no host available (${reasons[*]-})"
 
@@ -482,15 +508,18 @@ while :; do
     fi
   fi
 
-  while read -r a h slots volume mem hcpus heap mode; do
+  while read -r a h slots volume mem hcpus heap mode inf; do
     event "start repo=$repo head=${head:0:9} base=${base:0:9} host=$h mem=${a}GiB log=$log_file"
     t0=$SECONDS
-    # The host's settings reach spark-entry.sh as variables: dedicated only when the host says so
-    # (a check on a host of three columns gets the command line it always had), and a quint run's
-    # heap always (the host's, or the one heavy-queue-quint-verify resolved).
+    # The host's settings reach spark-entry.sh as variables.
     host_env=""
     [ "$mode" = dedicated ] && host_env="HQRC_HOST_MODE=dedicated "
     [ "$heap" = - ] || host_env="${host_env}HQRC_QUINT_HEAP_MIB=$heap "
+    if [ "$inf" != - ]; then
+      host_env="${host_env}HQRC_INFERENCE=$(printf '%q' "$inf") "
+    elif [ -n "${HQRC_INFERENCE:-}" ]; then
+      host_env="${host_env}HQRC_INFERENCE=$(printf '%q' "$HQRC_INFERENCE") "
+    fi
     # shellcheck disable=SC2029  # the command line is built here on purpose
     ssh "${ssh_opts[@]}" "$h" "${kache_env}${host_env}bash -c $(printf '%q' "$entry") spark-entry $slots $volume $mem $floor_gib $hcpus $limit_s $image $jobs ${HQRC_WATCH_FLOOR_GIB:-$floor_gib} $runner-- $(printf '%q ' "${inner_args[@]}" "${args[@]+"${args[@]}"}")" \
       < "$bundle" 2>&1 | tee -a "$log_file"

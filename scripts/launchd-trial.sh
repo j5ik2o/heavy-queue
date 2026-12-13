@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Step 4 of the cutover on a queue of its own: load the LaunchAgent under another label with
 # HEAVY_QUEUE_DIR and HEAVY_QUEUE_CONFIG in target/launchd-trial, check it, then unload it.
-# The machine's queue (~/.cache/fraktor-rs/check-pr-queue) and its agent are never touched.
+# The machine's queue (~/.cache/heavy-queue/queue) and its agent are never touched.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 trial="$root/target/launchd-trial"

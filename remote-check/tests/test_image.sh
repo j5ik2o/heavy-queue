@@ -6,9 +6,17 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 fails=0
 
+sha256_12() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | cut -c1-12
+  else
+    shasum -a 256 | cut -c1-12
+  fi
+}
+
 copy="$tmp/remote-check"; cp -R "$here" "$copy"
 mkdir -p "$copy/images/demo"; echo 'FROM scratch' > "$copy/images/demo/Dockerfile"
-mkdir -p "$tmp/bin" "$tmp/config"; echo 'spark9 1 no' > "$tmp/config/hosts"
+mkdir -p "$tmp/bin" "$tmp/config"; echo 'host9 1 no' > "$tmp/config/hosts"
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
 exec bash -c "${*: -1}"
@@ -26,7 +34,7 @@ exit 0
 EOF
 chmod +x "$tmp/bin/"*
 
-fraktor="$("$copy/image-ref.sh" fraktor-rs)" demo="$("$copy/image-ref.sh" demo)"
+rust_img="$("$copy/image-ref.sh" rust)" demo="$("$copy/image-ref.sh" demo)"
 run() { # action: runs image.sh, the log of docker calls in $log
   : > "$tmp/log"
   PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/log" HQRC_CONFIG_DIR="$tmp/config" bash "$copy/image.sh" "$1" > "$tmp/out" 2>&1
@@ -40,18 +48,18 @@ expect() { # name pattern... (a leading ! means absent)
   if [ $ok = 1 ]; then echo "ok   $name"; else echo "FAIL $name"; echo "$log" | sed 's/^/     /'; fails=$((fails + 1)); fi
 }
 
-[ "$fraktor" = "heavy-queue-remote-check:$(cat "$here/Dockerfile" "$here/inner.sh" | shasum -a 256 | cut -c1-12)" ] \
-  && echo "ok   fraktor-rs keeps the tag of Dockerfile + inner.sh" || { echo "FAIL fraktor-rs tag $fraktor"; fails=$((fails + 1)); }
+[ "$rust_img" = "heavy-queue-remote-check:$(cat "$here/Dockerfile" "$here/inner.sh" | sha256_12)" ] \
+  && echo "ok   rust keeps the tag of Dockerfile + inner.sh" || { echo "FAIL rust tag $rust_img"; fails=$((fails + 1)); }
 
 run build
 expect "build makes every image in the named builder" \
-  "-t $fraktor" "context Dockerfile inner.sh" "-t $demo" "context Dockerfile " "--builder heavy-queue-remote-check"
+  "-t $rust_img" "context Dockerfile inner.sh" "-t $demo" "context Dockerfile " "--builder heavy-queue-remote-check"
 
-export FAKE_IMAGES="$fraktor $demo heavy-queue-remote-check:old heavy-queue-remote-check:demo-0000"
+export FAKE_IMAGES="$rust_img $demo heavy-queue-remote-check:old heavy-queue-remote-check:demo-0000"
 run clean
 expect "clean keeps every current image and only the old cache" \
   "docker rmi heavy-queue-remote-check:old" "docker rmi heavy-queue-remote-check:demo-0000" \
-  "!docker rmi $fraktor" "!docker rmi $demo" "buildx prune --builder heavy-queue-remote-check -af --filter until=168h" \
+  "!docker rmi $rust_img" "!docker rmi $demo" "buildx prune --builder heavy-queue-remote-check -af --filter until=168h" \
   "!volume rm"
 
 export FAKE_VOLUMES="heavy-queue-remote-check-cache-1 heavy-queue-remote-check-cache-example.other-1" \
@@ -60,9 +68,8 @@ run cache-reset
 expect "cache-reset removes the volumes not in use" "removed heavy-queue-remote-check-cache-example.other-1" \
   "kept heavy-queue-remote-check-cache-1 (in use)" "!rmi" "!prune"
 
-# Each Dockerfile builds on Spark (arm64) and on the AMD host (amd64): every download that names an
-# architecture sits in an arm of `case "$(dpkg --print-architecture)"`, the arm64 pins are the ones
-# Spark has always used, and any other architecture stops the build.
+# Each Dockerfile builds on arm64 and amd64: every download that names an architecture sits in an
+# arm of `case "$(dpkg --print-architecture)"`, and any other architecture stops the build.
 for f in Dockerfile images/quint/Dockerfile; do
   d="$(cat "$here/$f")"
   ok=1

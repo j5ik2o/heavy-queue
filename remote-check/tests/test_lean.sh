@@ -1,6 +1,5 @@
 #!/bin/bash
 # Tests of heavy-queue-lean-verify with a fake ssh, a fake heavy-queue and a fake lake and lean.
-# Runs the entries under /bin/bash (3.2 on the Mac) with set -u, as they run there.
 # Usage: bash remote-check/tests/test_lean.sh
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -18,7 +17,7 @@ case "$1" in
   --exclusive) echo "flag $1" >> "$FAKE_LOG"; shift ;;
 esac
 [ "$1" = -- ] && shift
-echo "queue ${HEAVY_QUEUE_DIR:-mac}" >> "$FAKE_LOG"
+echo "queue ${HEAVY_QUEUE_DIR:-local}" >> "$FAKE_LOG"
 exec "$@"
 EOF
 # The lines are Lean 4.36's and Lake's own, as images/lean's probes pin them.
@@ -35,7 +34,7 @@ if [ "$1 $2" = "env lean" ]; then
     std) echo "'a' depends on axioms: [propext, Classical.choice, Quot.sound]"; echo "'b' does not depend on any axioms" ;;
     sorry) echo "'a' depends on axioms: [propext, sorryAx]" ;;
     other) echo "'a' depends on axioms: [propext, Lean.ofReduceBool]" ;;
-    # Lean wraps a long list over lines, as #print axioms does for long names (fraktor-ng-rs's FsmTransition).
+    # Lean wraps a long list over lines, as #print axioms does for long names.
     wrapped) printf "'a.long' depends on axioms: [propext,\n Classical.choice,\n Quot.sound]\n" ;;
     wrapped-other) printf "'a.long' depends on axioms: [propext,\n Lean.ofReduceBool,\n Quot.sound]\n" ;;
     wrapped-open) printf "'a.very.long.name'\n depends on axioms: [propext,\n Lean.ofReduceBool]\n" ;;
@@ -57,7 +56,7 @@ EOF
 cat > "$tmp/bin/awk" <<'EOF'
 #!/bin/bash
 if [ "${FAKE_AWK:-}" = fail ] && [[ "$*" == *"heavy-queue-lean-verify: lean "* ]]; then exit 2; fi
-exec /usr/bin/awk "$@"
+PATH=/usr/bin:/bin exec awk "$@"
 EOF
 cat > "$tmp/bin/ssh" <<'EOF'
 #!/bin/bash
@@ -98,19 +97,19 @@ cat > "$repo/lean/lake-manifest.json" <<'EOF'
 EOF
 echo '#print axioms a' > "$repo/lean/Axioms.lean"
 echo 'fn main() {}' > "$repo/src/main.rs"
-printf 'command = "echo other check"\nimage = "fraktor-rs"\n' > "$repo/.heavy-queue/remote-check.toml"
+printf 'command = "echo other check"\nimage = "rust"\n' > "$repo/.heavy-queue/remote-check.toml"
 git -C "$repo" add -A && git -C "$repo" -c user.name=t -c user.email=t@t commit -qm base
 git -C "$repo" remote add origin https://github.com/example/proofs.git
 git -C "$repo" update-ref refs/remotes/origin/main HEAD
-printf 'spark2 1 yes\nspark1 1 no\n' > "$tmp/config/hosts"
+printf 'host2 1 yes\nhost1 1 no\n' > "$tmp/config/hosts"
 
 run() { # name expected_rc expected_in_output...   (ARGS: the entry's args)
   local name=$1 want=$2; shift 2
   : > "$tmp/fake.log"; : > "$tmp/remote"
   out="$(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/fake.log" FAKE_REMOTE="$tmp/remote" HQRC_CONFIG_DIR="$tmp/config" \
-    HQRC_STATE_DIR="$tmp/state" HQRC_QUEUE_DIR="$tmp/queue" FRAKTOR_CHECK_PR_LOG_DIR="$tmp/logs" CI=true \
+    HQRC_STATE_DIR="$tmp/state" HQRC_QUEUE_DIR="$tmp/queue" HQRC_LOG_DIR="$tmp/logs" CI=true \
     HQRC_BUSY_WAIT_MAX_S="${HQRC_BUSY_WAIT_MAX_S:-0}" \
-    FRAKTOR_LOCAL_RUST_PAUSE_FILE="${FRAKTOR_LOCAL_RUST_PAUSE_FILE-$tmp/no-pause.json}" \
+    HQRC_LOCAL_PAUSE_FILE="${HQRC_LOCAL_PAUSE_FILE-}" \
     HQRC_LOCAL_MIN_FREE_GIB="${HQRC_LOCAL_MIN_FREE_GIB:-0}" \
     env ${RUN_ENV[@]+"${RUN_ENV[@]}"} /bin/bash "$here/heavy-queue-lean-verify" ${ARGS---dir lean --axioms Axioms.lean -- Proofs} 2>&1)"
   rc=$?
@@ -127,44 +126,44 @@ remote: $(cat "$tmp/remote")"
 
 lean_image="$("$here/image-ref.sh" lean)"
 # --- On the remote host ---
-run "lake build runs remotely in the lean image" 0 "ran spark2" "queue $tmp/queue" \
+run "lake build runs remotely in the lean image" 0 "ran host2" "queue $tmp/queue" \
   "$lean_image 4 6 --runner example.proofs" "ran on remote, exit 0, wall " "!lake build Proofs in" "!other check"
 remote="$(cat "$tmp/remote")"
 [[ "$remote" == *"spark-entry 1 yes 8 6 "* ]] && echo "ok   8 GiB for Lean by default" || { echo "FAIL memory"; echo "${remote:0:300}"; fails=$((fails + 1)); }
 [[ "$remote" == *" Proofs "* && "$remote" != *"echo other check"* ]] \
   && echo "ok   the command is the lean one with the caller's args, over the HEAD's setting" \
   || { echo "FAIL the command"; fails=$((fails + 1)); }
-FAKE_MODE_spark2=sorry run "a sorry with exit 0 is not a pass (70)" 70 "declaration uses" "counted as a failure" "ran on remote, exit 70"
-FAKE_MODE_spark2=empty run "exit 0 with no output of a run is not a pass (70)" 70 "counted as a failure" "!ran on remote, exit 0"
-FAKE_MODE_spark2=fail run "a failing build is final, not rerun on the Mac" 1 "ran spark2" "ran on remote, exit 1" "!queue mac"
-FAKE_MODE_spark2=setup run "the image cannot serve the project: setup, so the Mac runs it" 0 \
-  "setup lean-prebaked mathlib abc" "flag --kind lean" "queue mac" "lake build Proofs in lean" "ran on mac, exit 0"
-FAKE_MODE_spark2=ok-then-cut run "a run cut off: the Mac's run is the one judged" 0 "flag --kind lean" "queue mac" "ran on mac, exit 0"
-FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy FAKE_NO_KIND=1 run "every host busy, heavy-queue without --kind: --exclusive" 0 \
-  "flag --exclusive" "queue mac" "ran on mac, exit 0"
-FAKE_MODE_spark2=busy FAKE_MODE_spark1=busy HQRC_NO_LOCAL_FALLBACK=1 run "every host busy and no local fallback: 75" 75 \
-  "local fallback refused" "!queue mac" "!lake build Proofs in"
+FAKE_MODE_host2=sorry run "a sorry with exit 0 is not a pass (70)" 70 "declaration uses" "counted as a failure" "ran on remote, exit 70"
+FAKE_MODE_host2=empty run "exit 0 with no output of a run is not a pass (70)" 70 "counted as a failure" "!ran on remote, exit 0"
+FAKE_MODE_host2=fail run "a failing build is final, not rerun locally" 1 "ran host2" "ran on remote, exit 1" "!queue local"
+FAKE_MODE_host2=setup run "the image cannot serve the project: setup, so local runs it" 0 \
+  "setup lean-prebaked mathlib abc" "flag --kind lean" "queue local" "lake build Proofs in lean" "ran on local, exit 0"
+FAKE_MODE_host2=ok-then-cut run "a run cut off: the local run is the one judged" 0 "flag --kind lean" "queue local" "ran on local, exit 0"
+FAKE_MODE_host2=busy FAKE_MODE_host1=busy FAKE_NO_KIND=1 run "every host busy, heavy-queue without --kind: --exclusive" 0 \
+  "flag --exclusive" "queue local" "ran on local, exit 0"
+FAKE_MODE_host2=busy FAKE_MODE_host1=busy HQRC_NO_LOCAL_FALLBACK=1 run "every host busy and no local fallback: 75" 75 \
+  "local fallback refused" "!queue local" "!lake build Proofs in"
 
-# --- On the Mac (the same command, through heavy-queue run --kind lean) ---
-printf 'spark2 0 yes\n' > "$tmp/config/hosts"
-run "no host: the Mac runs lake build in the lean dir, CI unset, 4 threads" 0 "flag --kind lean" "queue mac" \
-  "lake build Proofs in lean CI=unset LOCAL=1 THREADS=4" "lake env lean Axioms.lean in lean CI=unset" "ran on mac, exit 0" "!ran spark"
-grep -q "HELD=unset" "$tmp/fake.log" && echo "ok   the Mac's run writes no ticket of its own" || { echo "FAIL ticket on the Mac"; fails=$((fails + 1)); }
-FAKE_LAKE=sorry run "Mac: a sorry with exit 0 is 70" 70 "declaration uses" "counted as a failure"
-FAKE_LAKE=silent run "Mac: no success line from Lake is 70" 70 "counted as a failure"
-FAKE_LAKE=stderr run "Mac: Lake's lines on stderr are read too" 0 "ran on mac, exit 0"
-FAKE_LAKE=fail run "Mac: a failing build is its exit, the axioms do not run" 1 "lake build exit 1" "!lake env lean"
-FAKE_AXIOMS=sorry run "Mac: sorryAx in the axioms is 70" 70 "Axioms.lean: sorryAx"
-FAKE_AXIOMS=other run "Mac: an axiom past the three standard ones is 70" 70 "the axiom Lean.ofReduceBool is not"
-FAKE_AXIOMS=none run "Mac: an axioms file that prints no axiom line is 70" 70 "counted as a failure"
-FAKE_AXIOMS=wrapped run "Mac: a list Lean wraps over lines, of the three standard axioms, passes" 0 "ran on mac, exit 0"
-FAKE_AXIOMS=wrapped-other run "Mac: an axiom past the three on a wrapped line is 70" 70 "the axiom Lean.ofReduceBool is not"
-FAKE_AXIOMS=wrapped-open run "Mac: a list that starts on the line after the name is read too" 70 "the axiom Lean.ofReduceBool is not"
-FAKE_AXIOMS=unterminated run "Mac: a list that never closes is 70" 70 "a list of axioms that does not close"
-FAKE_AWK=fail run "Mac: the verdict failing to run is not a pass (70)" 70 "the verdict could not be read" "counted as a failure"
-FAKE_AXIOMS=fail run "Mac: an axioms file that fails is its exit" 1 "axioms Axioms.lean exit 1"
-ARGS="--dir lean -- Proofs" run "Mac: no --axioms, the build alone is judged" 0 "ran on mac, exit 0" "!lake env lean"
-LEAN_NUM_THREADS=2 run "Mac: the caller's LEAN_NUM_THREADS is kept" 0 "THREADS=2"
+# --- Local fallback (the same command, through heavy-queue run --kind lean) ---
+printf 'host2 0 yes\n' > "$tmp/config/hosts"
+run "no host: local runs lake build in the lean dir, CI unset, 4 threads" 0 "flag --kind lean" "queue local" \
+  "lake build Proofs in lean CI=unset LOCAL=1 THREADS=4" "lake env lean Axioms.lean in lean CI=unset" "ran on local, exit 0" "!ran host"
+grep -q "HELD=unset" "$tmp/fake.log" && echo "ok   the local run writes no ticket of its own" || { echo "FAIL local ticket"; fails=$((fails + 1)); }
+FAKE_LAKE=sorry run "local: a sorry with exit 0 is 70" 70 "declaration uses" "counted as a failure"
+FAKE_LAKE=silent run "local: no success line from Lake is 70" 70 "counted as a failure"
+FAKE_LAKE=stderr run "local: Lake's lines on stderr are read too" 0 "ran on local, exit 0"
+FAKE_LAKE=fail run "local: a failing build is its exit, the axioms do not run" 1 "lake build exit 1" "!lake env lean"
+FAKE_AXIOMS=sorry run "local: sorryAx in the axioms is 70" 70 "Axioms.lean: sorryAx"
+FAKE_AXIOMS=other run "local: an axiom past the three standard ones is 70" 70 "the axiom Lean.ofReduceBool is not"
+FAKE_AXIOMS=none run "local: an axioms file that prints no axiom line is 70" 70 "counted as a failure"
+FAKE_AXIOMS=wrapped run "local: a list Lean wraps over lines, of the three standard axioms, passes" 0 "ran on local, exit 0"
+FAKE_AXIOMS=wrapped-other run "local: an axiom past the three on a wrapped line is 70" 70 "the axiom Lean.ofReduceBool is not"
+FAKE_AXIOMS=wrapped-open run "local: a list that starts on the line after the name is read too" 70 "the axiom Lean.ofReduceBool is not"
+FAKE_AXIOMS=unterminated run "local: a list that never closes is 70" 70 "a list of axioms that does not close"
+FAKE_AWK=fail run "local: the verdict failing to run is not a pass (70)" 70 "the verdict could not be read" "counted as a failure"
+FAKE_AXIOMS=fail run "local: an axioms file that fails is its exit" 1 "axioms Axioms.lean exit 1"
+ARGS="--dir lean -- Proofs" run "local: no --axioms, the build alone is judged" 0 "ran on local, exit 0" "!lake env lean"
+LEAN_NUM_THREADS=2 run "local: the caller's LEAN_NUM_THREADS is kept" 0 "THREADS=2"
 
 # --- In the lean image: the prebaked Lean is linked in, and the slot is the lean ticket ---
 mkdir -p "$tmp/prebaked/aeneas/backends/lean" "$tmp/prebaked/project/.lake/packages"
@@ -179,7 +178,7 @@ in_image() { # run in the image's environment (the vars the image and runner.sh 
 }
 RUN_ENV=()
 HQRC_JOBS=6 in_image run "image: links .aeneas and .lake/packages, writes a lean ticket, HQRC_JOBS threads" 0 \
-  "lake build Proofs in lean CI=unset LOCAL=1 THREADS=6 HELD=" "ran on mac, exit 0"
+  "lake build Proofs in lean CI=unset LOCAL=1 THREADS=6 HELD=" "ran on local, exit 0"
 [ "$(readlink "$repo/lean/.aeneas")" = "$tmp/prebaked/aeneas" ] && [ "$(readlink "$repo/lean/.lake/packages")" = "$tmp/prebaked/project/.lake/packages" ] \
   && echo "ok   .aeneas is the release root, .lake/packages the prebaked packages" || { echo "FAIL links"; ls -la "$repo/lean" "$repo/lean/.lake" 2>&1 | sed 's/^/     /'; fails=$((fails + 1)); }
 held="$(sed -n 's/.*HELD=\([^ ]*\).*/\1/p' "$tmp/fake.log" | head -1)"
@@ -187,7 +186,7 @@ if [ -f "$held" ] && [ -f "$held.started" ] && grep -q '"kind": "lean"' "$held";
 else echo "FAIL the ticket ($held)"; fails=$((fails + 1)); fi
 rm -rf "$repo/lean/.aeneas" "$repo/lean/.lake"
 sed -i.bak 's/"rev": "fc4f59e"/"rev": "0000000"/' "$tmp/prebaked/project/lake-manifest.json"
-in_image run "image: a Mathlib the image does not have is a setup reason, nothing runs" 90 "!lake build Proofs in" "!ran on mac, exit 0"
+in_image run "image: a Mathlib the image does not have is a setup reason, nothing runs" 90 "!lake build Proofs in" "!ran on local, exit 0"
 grep -q "mathlib fc4f59e, the image has 0000000" "$tmp/setup" && echo "ok   the setup reason names the package" || { echo "FAIL setup reason: $(cat "$tmp/setup" 2>&1)"; fails=$((fails + 1)); }
 mv "$tmp/prebaked/project/lake-manifest.json.bak" "$tmp/prebaked/project/lake-manifest.json"
 image_env=(HQRC_LEAN_PREBAKED="$tmp/prebaked" LEAN_TOOLCHAIN_PREBAKED=leanprover/lean4:v4.35.0 HQRC_SETUP_REASON_FILE="$tmp/setup")
@@ -201,36 +200,36 @@ mkdir -p "$repo/vlean" && cp "$repo/lean/lean-toolchain" "$repo/vlean/"
 sed -e 's|"packagesDir": ".lake/packages"|"packagesDir": "vendor/packages"|' -e 's|"dir": ".aeneas/backends/lean"|"dir": "vendor/aeneas"|' \
   "$repo/lean/lake-manifest.json" > "$repo/vlean/lake-manifest.json"
 git -C "$repo" add vlean && git -C "$repo" -c user.name=t -c user.email=t@t commit -qm vendor
-ARGS="--dir vlean -- HeavyQueue" in_image run "image: the vendor/ layout of heavy-queue's lean/" 0 "lake build HeavyQueue in vlean" "ran on mac, exit 0"
+ARGS="--dir vlean -- HeavyQueue" in_image run "image: the vendor/ layout of heavy-queue's lean/" 0 "lake build HeavyQueue in vlean" "ran on local, exit 0"
 [ "$(readlink "$repo/vlean/vendor/aeneas")" = "$tmp/prebaked/aeneas/backends/lean" ] && [ "$(readlink "$repo/vlean/vendor/packages")" = "$tmp/prebaked/project/.lake/packages" ] \
   && echo "ok   vendor/aeneas is the backend, vendor/packages the prebaked packages" || { echo "FAIL vendor links"; fails=$((fails + 1)); }
 rm -rf "$repo/vlean/vendor"
-printf 'spark2 1 yes\nspark1 1 no\n' > "$tmp/config/hosts"
+printf 'host2 1 yes\nhost1 1 no\n' > "$tmp/config/hosts"
 
 # --- Refused before anything runs ---
 for a in "-- Proofs" "--dir nowhere -- Proofs" "--dir lean --axioms Missing.lean -- Proofs" "--dir lean -- --help" "--dir lean -- -h" \
     "--dir lean -- --version" "--dir lean -- -q" "--dir lean -- --quiet" "--dir lean -- --no-build"; do
-  ARGS="$a" run "refused: $a" 2 "refused" "!ran spark" "!queue " "!lake build Proofs in"
+  ARGS="$a" run "refused: $a" 2 "refused" "!ran host" "!queue " "!lake build Proofs in"
 done
 
-# --- Which uncommitted files send the run to the Mac ---
+# --- Which uncommitted files send the run to local fallback ---
 echo 'fn main() { }' > "$repo/src/main.rs"
-run "an uncommitted file outside the lean dir: still remote" 0 "ran spark2" "!queue mac"
+run "an uncommitted file outside the lean dir: still remote" 0 "ran host2" "!queue local"
 git -C "$repo" checkout -q -- src/main.rs
 echo 'theorem t : True := trivial' > "$repo/lean/New.lean"
-run "an untracked file in the lean dir: the Mac, on the worktree as is" 0 "queue mac" "flag --kind lean" "!ran spark"
+run "an untracked file in the lean dir: local, on the worktree as is" 0 "queue local" "flag --kind lean" "!ran host"
 rm -f "$repo/lean/New.lean"
 
 # --- hosts: lean_memory ---
-printf 'ai 4 yes cpus=10 memory=12 quint_memory=12 quint_heap_mib=8192 lean_memory=12 mode=dedicated\n' > "$tmp/config/hosts"
-run "lean_memory and cpus of the host, dedicated mode" 0 "ran ai" "HQRC_HOST_MODE=dedicated bash -c " "spark-entry 4 yes 12 6 10 3600 $lean_image"
-printf 'ai 4 yes cpus=10 memory=12 mode=dedicated\n' > "$tmp/config/hosts"
-run "no lean_memory: the entry's 8 GiB, not the check's memory" 0 "ran ai" "spark-entry 4 yes 8 6 10 3600 $lean_image"
+printf 'worker1 4 yes cpus=10 memory=12 quint_memory=12 quint_heap_mib=8192 lean_memory=12 mode=dedicated\n' > "$tmp/config/hosts"
+run "lean_memory and cpus of the host, dedicated mode" 0 "ran worker1" "HQRC_HOST_MODE=dedicated bash -c " "spark-entry 4 yes 12 6 10 3600 $lean_image"
+printf 'worker1 4 yes cpus=10 memory=12 mode=dedicated\n' > "$tmp/config/hosts"
+run "no lean_memory: the entry's 8 GiB, not the check's memory" 0 "ran worker1" "spark-entry 4 yes 8 6 10 3600 $lean_image"
 HQRC_MEMORY_GIB=10 run "HQRC_MEMORY_GIB sets Lean's memory on hosts without lean_memory" 0 "spark-entry 4 yes 10 6 10 "
-HQRC_MEMORY_GIB=0 run "refused: HQRC_MEMORY_GIB=0" 2 "refused" "!ran ai"
+HQRC_MEMORY_GIB=0 run "refused: HQRC_MEMORY_GIB=0" 2 "refused" "!ran worker1"
 for bad in 'lean_memory=0' 'lean_memory=12g' 'lean_memory=x' 'lean_memory=12 lean_memory=8'; do
-  printf 'ai 4 yes %s\n' "$bad" > "$tmp/config/hosts"
-  run "refused, lean: $bad" 2 "refused" "!queue " "!ran ai" "!lake build Proofs in"
+  printf 'worker1 4 yes %s\n' "$bad" > "$tmp/config/hosts"
+  run "refused, lean: $bad" 2 "refused" "!queue " "!ran worker1" "!lake build Proofs in"
 done
 
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

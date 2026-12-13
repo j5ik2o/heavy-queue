@@ -3,31 +3,31 @@
 # requires the Aeneas Lean backend) for the HEAD of a worktree, in a throwaway container on a
 # remote host, through heavy-queue-remote-check with the image "lean" (images/lean). When no host
 # can take it (no host, busy, low memory, ssh cut, uncommitted files in the Lean directory, an image
-# whose prebaked Lean is not the project's, ...), it runs on the Mac as `heavy-queue run --kind lean`,
-# so at most one Lean runs on the Mac at a time. The output is Lake's and Lean's; the last line says
-# where it ran (remote or mac), its exit code and its wall time.
+# whose prebaked Lean is not the project's, ...), it runs locally as `heavy-queue run --kind lean`,
+# so at most one Lean runs locally at a time. The output is Lake's and Lean's; the last line says
+# where it ran (remote or local), its exit code and its wall time.
 #
 # Usage (from a worktree, or with --repo):
 #   heavy-queue-lean-verify [--repo DIR] --dir <Lean dir> [--axioms <file>]... -- [args of lake build]
-#   e.g. heavy-queue-lean-verify --dir tools/lean --axioms RestartHistory/Axioms.lean -- RestartHistory
+#   e.g. heavy-queue-lean-verify --dir lean --axioms Axioms.lean -- HeavyQueue
 #
 # <Lean dir> is the directory of lean-toolchain and lake-manifest.json, from the top of the
 # repository; each --axioms file (from <Lean dir>) runs as `lake env lean <file>` after the build,
 # in the same run, as the build's .olean files are only there. Only commits are sent: an uncommitted
-# or untracked file under <Lean dir> sends the run to the Mac, on the worktree as is.
-# Call it outside a heavy-queue ticket: inside a plain one, heavy-queue refuses the Mac's
-# `--kind lean` (exit 2), and inside a lean one it would hold the Mac's one Lean while it waits.
+# or untracked file under <Lean dir> sends the run to local fallback, on the worktree as is.
+# Call it outside a heavy-queue ticket: inside a plain one, heavy-queue refuses the local
+# `--kind lean` (exit 2), and inside a lean one it would hold the local Lean slot while waiting.
 # Memory and cores: HQRC_MEMORY_GIB (default 8 here; a host's lean_memory= in hosts wins) and
-# HQRC_CPUS (8; a host's cpus=). Lake's jobs: LEAN_NUM_THREADS, the Mac's own (default 4) on the
-# Mac, and HQRC_JOBS (4) in the container, which sees every core of the host.
+# HQRC_CPUS (8; a host's cpus=). Lake's jobs: LEAN_NUM_THREADS locally (default 4), and HQRC_JOBS
+# (4) in the container, which sees every core of the host.
 #
 # In the container (the image sets HQRC_LEAN_PREBAKED), the command first links the image's Aeneas
 # release and packages into <Lean dir> where lake-manifest.json says (the aeneas package's dir, and
 # packagesDir), and writes a ticket `"kind": "lean"` with its .started marker as HEAVY_QUEUE_HELD:
-# the remote slot is this run's lean ticket, which is what the projects' heavyQueueGuard asks for.
+# the remote slot is this run's lean ticket, which is what projects using heavyQueueGuard ask for.
 # A project whose lean-toolchain or package revisions are not the image's never runs there: that is
-# a setup reason, and the Mac runs it. CI is unset for Lake, as the Aeneas backend rebuilds itself
-# (precompileModules) under CI.
+# a setup reason, and local fallback runs it. CI is unset for Lake, as the Aeneas backend rebuilds
+# itself (precompileModules) under CI.
 #
 # A pass is exit 0 with, after the line where the run that ended started: the command's line
 # "lake build exit 0", Lake's "Build completed successfully" line, no "declaration uses `sorry`"
@@ -66,7 +66,7 @@ for f in lean-toolchain lake-manifest.json "${axioms[@]+"${axioms[@]}"}"; do
 done
 
 # The command's first line on stdout marks where a run starts. A remote run cut off before its
-# result leaves lines of its own ahead of the Mac's, so only lines after the last mark count.
+# result leaves lines of its own ahead of local fallback, so only lines after the last mark count.
 marker="heavy-queue-lean-verify: lean "
 IFS= read -r -d '' body <<'BODY' || true
 exec 2>&1
@@ -150,7 +150,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$copier" 2>/dev/null || break; sleep 
 copied=0
 if kill "$copier" 2>/dev/null; then wait "$copier" 2>/dev/null; else wait "$copier"; copied=$?; fi
 where=remote
-grep -q " pid=$entry fallback " "$state_dir/events.log" 2>/dev/null && where=mac
+grep -q " pid=$entry fallback " "$state_dir/events.log" 2>/dev/null && where=local
 if [ "$rc" = 0 ]; then
   verdict="the copy of the output is incomplete"
   # Prints "pass" only when every check holds; anything else (a reason, or nothing when awk itself

@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (Rust, Python, Parity, remote-check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build release binaries
+        run: cargo build --release --bin heavy-queue-decider --bin decide-cases
+
+      - name: Run Rust tests
+        run: cargo test
+
+      - name: Run parity check
+        run: python3 -I parity/parity.py target/release/decide-cases
+
+      - name: Run Python unit tests
+        env:
+          HEAVY_QUEUE_DECIDER: ${{ github.workspace }}/target/release/heavy-queue-decider
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
+
+      - name: Run remote-check tests
+        env:
+          HEAVY_QUEUE_DECIDER: ${{ github.workspace }}/target/release/heavy-queue-decider
+        run: |
+          set -euo pipefail
+          for t in remote-check/tests/test_*.sh; do
+            echo "=== $t ==="
+            bash "$t"
+          done
+
+  macos:
+    name: macOS (Rust, Python, remote-check)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build release binaries
+        run: cargo build --release --bin heavy-queue-decider --bin decide-cases
+
+      - name: Run Rust tests
+        run: cargo test
+
+      - name: Run Python unit tests
+        env:
+          HEAVY_QUEUE_DECIDER: ${{ github.workspace }}/target/release/heavy-queue-decider
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
+
+      - name: Run remote-check tests
+        env:
+          HEAVY_QUEUE_DECIDER: ${{ github.workspace }}/target/release/heavy-queue-decider
+        run: |
+          set -euo pipefail
+          for t in remote-check/tests/test_*.sh; do
+            echo "=== $t ==="
+            bash "$t"
+          done

@@ -6,7 +6,11 @@ pub enum Value {
     Null,
     Bool(bool),
     /// A number and its text; `integer` is true when the text has no fraction or exponent.
-    Number { value: f64, integer: bool, text: String },
+    Number {
+        value: f64,
+        integer: bool,
+        text: String,
+    },
     Str(String),
     /// An array or object: kept as text, never read.
     Other(String),
@@ -32,7 +36,10 @@ pub fn get<'a>(object: &'a Object, key: &str) -> Option<&'a Value> {
 
 /// `json.dumps` with its default separators.
 pub fn dump(object: &Object) -> String {
-    let fields: Vec<String> = object.iter().map(|(k, v)| format!("{}: {}", quote(k), v.text())).collect();
+    let fields: Vec<String> = object
+        .iter()
+        .map(|(k, v)| format!("{}: {}", quote(k), v.text()))
+        .collect();
     format!("{{{}}}", fields.join(", "))
 }
 
@@ -60,7 +67,10 @@ fn quote(s: &str) -> String {
 
 /// Parse a JSON object; None for anything else or broken text.
 pub fn parse_object(text: &str) -> Option<Object> {
-    let mut p = Parser { s: text.as_bytes(), at: 0 };
+    let mut p = Parser {
+        s: text.as_bytes(),
+        at: 0,
+    };
     p.space();
     let object = p.object()?;
     p.space();
@@ -109,7 +119,11 @@ impl Parser<'_> {
     fn value(&mut self) -> Option<Value> {
         self.space();
         let rest = &self.s[self.at..];
-        for (word, value) in [("null", Value::Null), ("true", Value::Bool(true)), ("false", Value::Bool(false))] {
+        for (word, value) in [
+            ("null", Value::Null),
+            ("true", Value::Bool(true)),
+            ("false", Value::Bool(false)),
+        ] {
             if rest.starts_with(word.as_bytes()) {
                 self.at += word.len();
                 return Some(value);
@@ -136,7 +150,9 @@ impl Parser<'_> {
                     depth -= 1;
                     if depth == 0 {
                         self.at += 1;
-                        return Some(Value::Other(String::from_utf8_lossy(&self.s[start..self.at]).into()));
+                        return Some(Value::Other(
+                            String::from_utf8_lossy(&self.s[start..self.at]).into(),
+                        ));
                     }
                 }
                 _ => {}
@@ -148,13 +164,22 @@ impl Parser<'_> {
 
     fn number(&mut self) -> Option<Value> {
         let start = self.at;
-        while self.at < self.s.len() && matches!(self.s[self.at], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+        while self.at < self.s.len()
+            && matches!(
+                self.s[self.at],
+                b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+            )
+        {
             self.at += 1;
         }
         let text = std::str::from_utf8(&self.s[start..self.at]).ok()?;
         let value: f64 = text.parse().ok()?;
         let integer = !text.contains(['.', 'e', 'E']);
-        Some(Value::Number { value, integer, text: text.into() })
+        Some(Value::Number {
+            value,
+            integer,
+            text: text.into(),
+        })
     }
 
     fn string(&mut self) -> Option<String> {
@@ -218,9 +243,12 @@ mod tests {
 
     #[test]
     fn a_ticket_reads_and_dumps_as_python_wrote_it() {
-        let text = r#"{"pid": 95218, "worktree": "/w/h\u00e9", "enqueued": 1796559621.586587, "exclusive": false, "requested": null, "repo": "j5ik2o/fraktor-ng-rs", "priority": null, "ages": true}"#;
+        let text = r#"{"pid": 95218, "worktree": "/w/h\u00e9", "enqueued": 1796559621.586587, "exclusive": false, "requested": null, "repo": "example/alpha", "priority": null, "ages": true}"#;
         let object = parse_object(text).unwrap();
-        assert_eq!(get(&object, "worktree"), Some(&Value::Str("/w/h\u{e9}".into())));
+        assert_eq!(
+            get(&object, "worktree"),
+            Some(&Value::Str("/w/h\u{e9}".into()))
+        );
         assert_eq!(dump(&object), text);
     }
 

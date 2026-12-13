@@ -79,7 +79,7 @@ termination_by ts.length - p
 /-- How many running tickets are of kind `c`. -/
 def runKind (machine : Usize) (ts : List Ticket) (c : Usize) : Nat := kindFrom machine ts c 0
 
-/-- No running ticket is of `t`'s kind (元帥 msg_cb335872c5c3: one of a kind at a time). -/
+/-- No running ticket is of `t`'s kind (one of a kind at a time). -/
 def kindFree (machine : Usize) (ts : List Ticket) (t : Ticket) : Prop :=
   match t.kind with
   | none => True
@@ -123,7 +123,7 @@ def repoOthersLoad (machine : Usize) (ts : List Ticket) (t : Ticket) : Nat :=
 
 /-- What the order compares inside a tier: nothing in the tier of tickets that waited AGED, which
 goes by queue order alone; the repository's running tickets in the priority tier; and in the last
-tier only those of them that are not priority tickets (元帥 msg_b61c9b41b546). -/
+tier only those of them that are not priority tickets. -/
 def loadOf (machine : Usize) (now : Option U64) (ts : List Ticket) (k : Nat) : Nat :=
   if tierOf now ts[k]! = 1 then 0
   else if tierOf now ts[k]! = 0 then repoLoad machine ts ts[k]!
