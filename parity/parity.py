@@ -3,12 +3,15 @@ rule (oracle/kind_rule.py), which on queues with no kind ticket is the tiered ru
 (oracle/tiered_rule.py), which on plain queues must answer as the pinned rule.
 
 Usage: python3 -I parity/parity.py <decide-cases binary> [cases per generator]
+Set HEAVY_QUEUE_PARITY_SKIP_INSTALLED=1 to verify only the repository snapshot without comparing
+against ~/.local/lib/heavy-queue/check_pr_queue_rules.py.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import hashlib
+import os
 import random
 import subprocess
 import sys
@@ -35,6 +38,8 @@ def pinned() -> None:
     expected = (ORACLE / "check_pr_queue_rules.py.sha256").read_text().strip()
     got = sha256(ORACLE / "check_pr_queue_rules.py")
     assert got == expected, f"oracle snapshot changed: {got}"
+    if os.environ.get("HEAVY_QUEUE_PARITY_SKIP_INSTALLED") == "1":
+        return
     if INSTALLED.exists():
         installed = sha256(INSTALLED)
         assert installed == expected, f"{INSTALLED} drifted from the snapshot ({installed}); re-pin before comparing"

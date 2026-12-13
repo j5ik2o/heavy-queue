@@ -27,12 +27,17 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Build release binaries
-        run: cargo build --release --bin heavy-queue-decider --bin decide-cases
+        run: cargo build --release --bin heavy-queue-decider --bin decide-cases --bin check-properties
 
       - name: Run Rust tests
         run: cargo test
 
+      - name: Run property checks
+        run: ./target/release/check-properties 200000
+
       - name: Run parity check
+        env:
+          HEAVY_QUEUE_PARITY_SKIP_INSTALLED: "1"
         run: python3 -I parity/parity.py target/release/decide-cases
 
       - name: Run Python unit tests
