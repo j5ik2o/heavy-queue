@@ -97,6 +97,27 @@ is_truthy() {
   esac
 }
 
+nested_active() {
+  is_truthy "${HEAVY_QUEUE_ACTIVE:-}" || return 1
+  [ -n "${HEAVY_QUEUE_HELD:-}" ] || return 0
+  [ -e "$HEAVY_QUEUE_HELD" ] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$HEAVY_QUEUE_HELD" <<'PY'
+import fcntl, sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(0)
+except OSError:
+    sys.exit(1)
+sys.exit(1)
+PY
+    return $?
+  fi
+  return 0
+}
+
 busy_backoff_seconds() { # attempt min_s max_s jitter_s remaining_s
   local attempt=$1 min_s=$2 max_s=$3 jitter_s=$4 remaining_s=$5
   local base=$min_s i=1
@@ -285,7 +306,7 @@ if [ "${HQRC_LOCAL:-}" = 1 ]; then
   echo "heavy-queue-remote-check: called from inside a check (HQRC_LOCAL=1); with HQRC_LOCAL=1 the command must run its checks itself" >&2
   exit 2
 fi
-if [ -z "${HQRC_DISPATCH:-}" ] && [ "$allow_nested" -eq 0 ] && is_truthy "${HEAVY_QUEUE_ACTIVE:-}"; then
+if [ -z "${HQRC_DISPATCH:-}" ] && [ "$allow_nested" -eq 0 ] && nested_active; then
   ticket_info="${HEAVY_QUEUE_TICKET_ID:+（札: ${HEAVY_QUEUE_TICKET_ID}）}"
   event "refused repo=$repo reason=nested inside heavy-queue run${HEAVY_QUEUE_TICKET_ID:+ (ticket=$HEAVY_QUEUE_TICKET_ID)}"
   cat >&2 <<EOF

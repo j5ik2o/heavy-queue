@@ -178,6 +178,47 @@ class NestedGuardTest(unittest.TestCase):
         self.assertEqual(allowed.returncode, 0, allowed.stderr)
         self.assertIn("inner-lean", allowed.stdout)
 
+    def test_allow_nested_without_held_env_reuses_slot_via_ticket_id(self) -> None:
+        # Even if a wrapper strips HEAVY_QUEUE_HELD while keeping HEAVY_QUEUE_ACTIVE and
+        # HEAVY_QUEUE_TICKET_ID, --allow-nested resolves the live ticket in the queue and
+        # stays inside the parent's slot instead of deadlocking on slots=1.
+        wrapper = (
+            "import os, subprocess, sys; "
+            "env = {k: v for k, v in os.environ.items() if k != 'HEAVY_QUEUE_HELD'}; "
+            "rc = subprocess.call([sys.executable, sys.argv[1], 'run', '--allow-nested', '--', "
+            "sys.executable, '-c', 'print(\"reused-via-ticket-id\")'], env=env); "
+            "sys.exit(rc)"
+        )
+        done = subprocess.run(
+            [sys.executable, str(CLIENT), "run", "--", sys.executable, "-c", wrapper, str(CLIENT)],
+            env=self.clean_env(),
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("reused-via-ticket-id", done.stdout)
+
+    def test_stale_active_env_with_gone_held_ticket_does_not_block(self) -> None:
+        # A background child that outlived heavy-queue run retains HEAVY_QUEUE_ACTIVE=1 and
+        # HEAVY_QUEUE_HELD, but the ticket file is gone/unlocked; a later run must succeed.
+        stale_ticket = self.queue / "00000000000000000001-99999.ticket"
+        done = subprocess.run(
+            [sys.executable, str(CLIENT), "run", "--", sys.executable, "-c", "print('stale-ok')"],
+            env=self.clean_env({
+                "HEAVY_QUEUE_ACTIVE": "1",
+                "HEAVY_QUEUE_HELD": str(stale_ticket),
+                "HEAVY_QUEUE_TICKET_ID": stale_ticket.name,
+            }),
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("stale-ok", done.stdout)
+
     def test_status_works_inside_active_ticket(self) -> None:
         inner = [sys.executable, str(CLIENT), "status"]
         done = subprocess.run(

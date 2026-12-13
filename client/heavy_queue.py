@@ -200,6 +200,35 @@ def enqueue(
     return directory / name, handle
 
 
+def ticket_is_live(held: str) -> bool:
+    """Return True if the ticket file at `held` exists and is currently locked by its owner."""
+    if not held:
+        return False
+    try:
+        handle = Path(held).open("rb")
+    except OSError:
+        return False
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def parent_ticket(env: Mapping[str, str], directory: Path) -> dict | None:
+    """The parent's live ticket in `directory`, via HEAVY_QUEUE_HELD or HEAVY_QUEUE_TICKET_ID."""
+    held = env.get(HELD_ENV, "")
+    if held:
+        ticket = held_ticket(held, directory)
+        if ticket is not None:
+            return ticket
+    ticket_id = env.get(TICKET_ID_ENV, "")
+    if ticket_id and "/" not in ticket_id and "\\" not in ticket_id:
+        return held_ticket(str(directory / ticket_id), directory)
+    return None
+
+
 def held_ticket(held: str, directory: Path) -> dict | None:
     """The parent's ticket named by HEAVY_QUEUE_HELD while its owner still holds it."""
     path = Path(held) if held else None
@@ -300,8 +329,9 @@ def run(
 ) -> int:
     requested = requested_slots(env)
     directory = queue_dir(env).resolve()
-    parent = held_ticket(env.get(HELD_ENV, ""), directory)
-    active = is_truthy(env.get(ACTIVE_ENV))
+    parent = parent_ticket(env, directory)
+    held = env.get(HELD_ENV, "")
+    active = is_truthy(env.get(ACTIVE_ENV)) and (not held or ticket_is_live(held))
     if (active or parent is not None) and not allow_nested:
         ticket_id = env.get(TICKET_ID_ENV) or (Path(env[HELD_ENV]).name if env.get(HELD_ENV) else "")
         ticket_info = f"（札: {ticket_id}）" if ticket_id else ""

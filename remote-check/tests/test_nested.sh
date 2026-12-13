@@ -166,4 +166,21 @@ EXPECT=("ssh-ran" "ran on remote, exit 0")
 check_case "heavy-queue-lean-verify --allow-nested succeeds" 0 \
   env FAKE_SSH_MODE=lean heavy-queue run -- "$here/heavy-queue-lean-verify" --allow-nested --dir lean -- Dummy
 
+# 8. Stale HEAVY_QUEUE_ACTIVE=1 with a gone HEAVY_QUEUE_HELD ticket does not block independent runs
+stale_ticket="$tmp/queue/00000000000000000001-99999.ticket"
+EXPECT=("ssh-ran" "!入れ子")
+check_case "stale HEAVY_QUEUE_ACTIVE with gone HEAVY_QUEUE_HELD does not block remote-check" 0 \
+  env HEAVY_QUEUE_ACTIVE=1 HEAVY_QUEUE_HELD="$stale_ticket" HEAVY_QUEUE_TICKET_ID="00000000000000000001-99999.ticket" \
+  "$here/heavy-queue-remote-check"
+
+EXPECT=("ssh-ran" "ran on remote, exit 0")
+check_case "stale HEAVY_QUEUE_ACTIVE with gone HEAVY_QUEUE_HELD does not block quint-verify" 0 \
+  env FAKE_SSH_MODE=quint HEAVY_QUEUE_ACTIVE=1 HEAVY_QUEUE_HELD="$stale_ticket" HEAVY_QUEUE_TICKET_ID="00000000000000000001-99999.ticket" \
+  "$here/heavy-queue-quint-verify" -- specs/m.qnt
+
+EXPECT=("ssh-ran" "ran on remote, exit 0")
+check_case "stale HEAVY_QUEUE_ACTIVE with gone HEAVY_QUEUE_HELD does not block lean-verify" 0 \
+  env FAKE_SSH_MODE=lean HEAVY_QUEUE_ACTIVE=1 HEAVY_QUEUE_HELD="$stale_ticket" HEAVY_QUEUE_TICKET_ID="00000000000000000001-99999.ticket" \
+  "$here/heavy-queue-lean-verify" --dir lean -- Dummy
+
 [ "$fails" = 0 ] && echo "all passed" || exit 1

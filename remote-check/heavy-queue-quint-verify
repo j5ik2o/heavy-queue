@@ -57,19 +57,38 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || { echo "usage: heavy-queue-quint-verify [--repo DIR] [--allow-nested] -- <args of quint verify>" >&2; exit 2; }
 refuse() { echo "heavy-queue-quint-verify: refused: $1" >&2; exit 2; }
-case "${HEAVY_QUEUE_ACTIVE:-}" in
-  1|true|TRUE)
-    if [ "$allow_nested" -eq 0 ]; then
-      ticket_info="${HEAVY_QUEUE_TICKET_ID:+（札: ${HEAVY_QUEUE_TICKET_ID}）}"
-      cat >&2 <<EOF
+nested_active() {
+  case "${HEAVY_QUEUE_ACTIVE:-}" in
+    1|true|TRUE) ;;
+    *) return 1 ;;
+  esac
+  [ -n "${HEAVY_QUEUE_HELD:-}" ] || return 0
+  [ -e "$HEAVY_QUEUE_HELD" ] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$HEAVY_QUEUE_HELD" <<'PY'
+import fcntl, sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(0)
+except OSError:
+    sys.exit(1)
+sys.exit(1)
+PY
+    return $?
+  fi
+  return 0
+}
+if [ "$allow_nested" -eq 0 ] && nested_active; then
+  ticket_info="${HEAVY_QUEUE_TICKET_ID:+（札: ${HEAVY_QUEUE_TICKET_ID}）}"
+  cat >&2 <<EOF
 heavy-queue-quint-verify: heavy-queue run の札の中${ticket_info}から入れ子で呼ばれました。自分の枠を待って停止するのを防ぐため実行を中断します。
   正しい呼び方: 外側の heavy-queue run の外から単独で実行してください（例: heavy-queue-quint-verify -- <quint verify の引数>）
   意図的に入れ子で実行する場合: heavy-queue-quint-verify --allow-nested -- <quint verify の引数>
 EOF
-      exit 2
-    fi
-    ;;
-esac
+  exit 2
+fi
 mem_gib="${HQRC_MEMORY_GIB:-4}"
 [[ "$mem_gib" =~ ^[1-9][0-9]{0,3}$ ]] || refuse "HQRC_MEMORY_GIB='$mem_gib' is not a whole number of GiB"
 heap_mib="${HQRC_QUINT_HEAP_MIB:-$((mem_gib * 1024 - 1024))}"
